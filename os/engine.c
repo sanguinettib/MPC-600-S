@@ -98,7 +98,8 @@ void engine_set_reader(struct engine *e, int mode, int clock_hz, int bits) {
     if (mode >= 0 && mode < READER_MODES) atomic_store_explicit(&e->reader, mode, memory_order_relaxed);
 }
 
-void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand, int hiss_db) {
+void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand, int hiss_db, int emph) {
+    atomic_store_explicit(&e->machine_emph, emph != 0, memory_order_relaxed);
     if (hiss_db == 0 || (hiss_db >= MACHINE_NOISE_MIN && hiss_db <= MACHINE_NOISE_MAX)) atomic_store_explicit(&e->machine_hiss, hiss_db, memory_order_relaxed);
     if (in_filter >= 0 && in_filter < MACHINE_INS) atomic_store_explicit(&e->machine_in, in_filter, memory_order_relaxed);
     if (noise_db == 0 || (noise_db >= MACHINE_NOISE_MIN && noise_db <= MACHINE_NOISE_MAX)) atomic_store_explicit(&e->machine_noise, noise_db, memory_order_relaxed);
@@ -109,7 +110,7 @@ void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_f
 void engine_copy_reader(struct engine *to, const struct engine *from) {
     engine_set_reader(to, atomic_load(&from->reader), atomic_load(&from->reader_clock), atomic_load(&from->reader_bits));
     engine_set_machine(to, atomic_load(&from->machine_in), atomic_load(&from->machine_noise), atomic_load(&from->machine_out), atomic_load(&from->machine_compand),
-                       atomic_load(&from->machine_hiss));
+                       atomic_load(&from->machine_hiss), atomic_load(&from->machine_emph));
 }
 
 void engine_set_click(struct engine *e, int accent, const struct sample *s) {
@@ -832,7 +833,7 @@ static double synth_pitch(struct voice *v, int bend, int mod, int frames, float 
 static const struct machine_bank *bank_for(struct engine *e, int rate, struct machine_kernel kn) {
     struct machine_bank *banks = e->mach.banks, *b = 0, *old = &banks[0];
     for (int i = 0; i < ENGINE_BANKS; i++) {
-        if (banks[i].rate == rate && banks[i].clock_hz == e->mach.m.clock_hz && banks[i].tab == kn.tab) b = &banks[i];
+        if (banks[i].rate == rate && banks[i].clock_hz == e->mach.m.clock_hz && banks[i].tab == kn.tab && banks[i].emph == e->mach.m.emph) b = &banks[i];
         if (banks[i].used < old->used) old = &banks[i];
     }
     if (b) {
@@ -840,17 +841,17 @@ static const struct machine_bank *bank_for(struct engine *e, int rate, struct ma
         return b;
     }
     double per = (double)rate / e->mach.m.clock_hz, scale = per > 1 ? 1 / per : 1;
-    int back = (int)ceil(kn.post / scale), ahead = (int)ceil(kn.pre / scale); // frames before the instant, and after it
+    int back = (int)ceil(kn.post / scale + (e->mach.m.emph ? (MACHINE_PRE_TAPS - 1) * per : 0)), ahead = (int)ceil(kn.pre / scale); // frames before the instant, and after it
     int taps = back + ahead;
     if (taps > ENGINE_BANK_TAPS) return 0; // a sound far above the machine's rate: the plain way
     if (old->block == e->now + 1) return 0; // every one is in use in this block: the plain way, not a bank made over and over
     b = old;
-    b->rate = rate, b->clock_hz = e->mach.m.clock_hz, b->tab = kn.tab, b->taps = taps, b->before = back - 1;
+    b->rate = rate, b->clock_hz = e->mach.m.clock_hz, b->tab = kn.tab, b->emph = e->mach.m.emph, b->taps = taps, b->before = back - 1;
     b->used = ++e->mach.bank_clock, b->block = e->now + 1;
     for (int p = 0; p <= ENGINE_BANK_PHASES; p++) {
         double f = (double)p / ENGINE_BANK_PHASES, sum = 0;
         for (int i = 0; i < taps; i++) // the frame floor(t) - before + i: f + before - i frames before the instant
-            sum += b->w[p][i] = (float)machine_weight(&kn, f + b->before - i, scale);
+            sum += b->w[p][i] = (float)machine_weight_for(&e->mach.m, &kn, f + b->before - i, scale, per);
         // Every row adds up to one: a steady level comes out the same wherever between two frames
         // the instant falls (else the level would waver at the difference of the two rates).
         for (int i = 0; i < taps && sum > 0.5; i++) b->w[p][i] = (float)(b->w[p][i] / sum);
@@ -896,7 +897,8 @@ void engine_test_machine_sample(struct engine *e, const struct sample *s, long k
 // two sections (four poles, Butterworth, 3 dB down at 0.45 of its clock).
 static void machine_now(struct engine *e) {
     struct machine m = {atomic_load_explicit(&e->reader_clock, memory_order_relaxed), atomic_load_explicit(&e->reader_bits, memory_order_relaxed),
-                        atomic_load_explicit(&e->machine_in, memory_order_relaxed), atomic_load_explicit(&e->machine_compand, memory_order_relaxed), 0};
+                        atomic_load_explicit(&e->machine_in, memory_order_relaxed), atomic_load_explicit(&e->machine_compand, memory_order_relaxed), 0, 0};
+    m.emph = atomic_load_explicit(&e->machine_emph, memory_order_relaxed);
     int noise_db = atomic_load_explicit(&e->machine_noise, memory_order_relaxed);
     m.noise = noise_db ? powf(10.0f, (float)-noise_db / 20.0f) : 0;
     if (memcmp(&m, &e->mach.m, sizeof m) != 0) e->mach.gen++; // another machine: samples a note remembers are not its
@@ -1076,6 +1078,15 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                             rd->memo_k = mk + 1, rd->memo_gen = e->mach.gen;
                         }
                         ml = rd->memo[0], mr = rd->memo[1];
+                        if (e->mach.m.emph) { // the cut, on each sample the voice's clock puts out
+                            for (int x = 0; x <= (ch == 2); x++) {
+                                float in = x ? mr : ml, st = in + (float)MACHINE_DE_A * rd->de[x];
+                                float y = (float)(MACHINE_DE_B0 / MACHINE_DE_DC) * st + (float)(MACHINE_DE_B1 / MACHINE_DE_DC) * rd->de[x];
+                                rd->de[x] = st;
+                                if (x) mr = y;
+                                else ml = y;
+                            }
+                        }
                         reader_edge(rd, -rd->next, ml, mr, ch == 2);
                     } else {
                         int32_t i0 = (int32_t)v->pos;

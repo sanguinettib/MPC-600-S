@@ -512,6 +512,7 @@ struct os {
     void (*set_led_style)(int style);
     int reader_bits;          // the FIXED machine's word length, READER_BITS_MIN..16
     int machine_compand;      // 8 bits on the mu-law curve (Bits reads 8 COMP)
+    int machine_emph; // its emphasis (0, 1)
     int machine_hiss; // the noise of its outputs: dB below full scale, 0 none
     int machine_in, machine_noise, machine_out; // its input filter (MACHINE_IN_*), noise (dB below full scale, 0 none) and output filter (0, 1)
     int reader, reader_clock; // Additional Settings 4: how sounds are read (READER_*), and the FIXED clock in Hz

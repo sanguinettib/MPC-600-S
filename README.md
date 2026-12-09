@@ -16,13 +16,13 @@ A setting for how every sound is played (Additional Settings, page 3):
 
 - **NATIVE**: as in the original.
 - **VARIABLE**: each sound is played as a DAC clocked at the sound's own rate times its pitch would play it. Pitched up it does not alias; pitched down the DAC's images become audible.
-- **FIXED**: every sound is played as one old sampler would play it. The machine has a clock rate, a bit depth (8 to 16 bits, or 8 bits companded), an input filter, input noise, an output filter and output noise. Four presets set all of these at once: EARLY 8-BIT, SP 12-BIT, MPC 12-BIT and LATE 16-BIT.
+- **FIXED**: every sound is played as one old sampler would play it. The machine has a clock rate, a bit depth (8 to 16 bits, or 8 bits companded), an input filter, input noise, an output filter, output noise and, for the MPC preset, the MPC60's treble emphasis. Four presets set all of these at once: EARLY 8-BIT, SP 12-BIT, MPC 12-BIT and LATE 16-BIT.
 
 With FIXED, sounds on the card are never changed. What the machine would have stored is computed while a note plays, so the machine can be changed at any time, and previews, new recordings and Resample all go through it.
 
 Limits:
 
-- The presets' noise levels and filters are estimates for each kind of machine, not measurements of real units.
+- The presets' noise levels and filters are estimates for each kind of machine, not measurements of real units. The MPC preset's pitch stepping and emphasis follow MAME's emulation of the MPC60's sound chip.
 - FIXED costs several times the processing of NATIVE per voice. This has been measured on a computer only, not on the device.
 - The machine is one global setting, not saved per project.
 

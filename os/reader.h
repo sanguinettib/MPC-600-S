@@ -36,6 +36,7 @@ struct reader {
     float held[2]; // what the DAC holds now
     long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), and its value
     float memo[2];
+    float de[2]; // FIXED, a machine with emphasis: the playback cut's state, each side
     unsigned memo_gen; // the machine it was worked out for (the engine counts its changes)
     float ring[2][READER_TAPS * 2]; // each step's part still to come, by output sample, from head on
 };
@@ -60,6 +61,20 @@ enum { MACHINE_IN_CLEAN, MACHINE_IN_ANALOG, MACHINE_IN_OFF, MACHINE_INS };
 // taken off first (machine_analog_near): such a sound has nothing up there for the filter to let
 // through, and a table that reaches up there cannot be read at so few points without the reading
 // itself putting a tone in (the difference of the two rates: 4.1 kHz for 44.1 kHz on 40 kHz).
+// Emphasis, as the MPC60 has it: treble is raised before the converter and cut by as much when a
+// voice plays, after its pitch steps, so the sound comes out level and what the converter and the
+// stepping add comes out duller: 2 dB down at 2 kHz, 8 dB at 7 kHz, 14 dB at the top (at 40 kHz).
+// The cut is the one-pole filter MAME's L4003 (the MPC60's sound chip, by R. Belmont) runs on
+// every sample, there taken from the MPC3000's code for bringing MPC60 sounds in:
+//   s[n] = x[n] + A s[n-1];  y[n] = B0 s[n] + B1 s[n-1]   (at the machine's clock)
+// The raising is its exact inverse, as a few weights a machine period apart (it dies away at once).
+#define MACHINE_DE_A (0x9e227 / 1048576.0)
+#define MACHINE_DE_B0 (0x5b708 / 1048576.0)
+#define MACHINE_DE_B1 (0x645d / 1048576.0)
+#define MACHINE_DE_DC ((MACHINE_DE_B0 + MACHINE_DE_B1) / (1 - MACHINE_DE_A)) // its gain for a steady level: taken out
+#define MACHINE_PRE_TAPS 6
+extern double machine_pre[MACHINE_PRE_TAPS];
+
 struct machine_kernel {
     const float *tab;
     int pre, post;
@@ -76,6 +91,7 @@ struct machine {
     int clock_hz, bits, in_filter;
     int compand;  // 8 bits on a curve (mu-law, 255): small steps for quiet sound, large for loud, as the 8-bit machines' converters
     float noise;  // the noise of what is ahead of the converter, RMS, full scale 1 (0: none)
+    int emph; // emphasis: treble raised ahead of the converter (MACHINE_PRE), cut again as each voice plays (MACHINE_DE_*)
 };
 
 // The last of it, in the order of the hardware: the noise of the input stage is in the signal
@@ -101,7 +117,9 @@ static inline float machine_word(const struct machine *m, float v, long k, int c
     if (m->bits < 16 || m->noise > 0) {
         float q = (float)(1 << (m->bits - 1)), top = (q - 1) / q;
         v = roundf(v * q) / q;
-        v = v > top ? top : v < -1.0f ? -1.0f : v;
+        // (With emphasis a bright sound at full level goes over the top: it is let through at the
+        // same steps, as recorded with the level set for it, not clipped.)
+        if (!m->emph) v = v > top ? top : v < -1.0f ? -1.0f : v;
     }
     return v;
 }
@@ -134,24 +152,37 @@ static inline double machine_weight(const struct machine_kernel *kn, double d, d
     return (kn->tab[i] + (u - (double)i) * (kn->tab[i + 1] - kn->tab[i])) * scale;
 }
 
+// The same with the machine's emphasis, if it has it: the weight of the frame for the sample at
+// this instant and, through the raising's weights, for those a few machine periods (`per` frames) before.
+static inline double machine_weight_for(const struct machine *m, const struct machine_kernel *kn, double d, double scale, double per) {
+    if (!m->emph) return machine_weight(kn, d, scale);
+    double w = 0;
+    for (int n = 0; n < MACHINE_PRE_TAPS; n++) w += machine_pre[n] * machine_weight(kn, d - n * per, scale);
+    return w;
+}
+
 // Sample k of `frames` frames of `ch` channels at `rate`, as the machine holds it. (The plain
 // way; the engine has a faster one for the middle of a sound, checked against this.)
 static inline void machine_fetch(const struct machine *m, const float *data, long frames, int ch, int rate, long k, float *l, float *r) {
     double per = (double)rate / m->clock_hz, t = (double)k * per; // the sound's frames to one of the machine's; where k is in it
     double acc[2] = {0, 0};
     struct machine_kernel kn = machine_kernel_for(m, rate);
-    if (!kn.tab) {
-        long j = (long)(t + 0.5);
-        j = j < 0 ? 0 : j >= frames ? frames - 1 : j;
-        acc[0] = data[j * ch], acc[1] = data[j * ch + ch - 1];
+    int taps = m->emph ? MACHINE_PRE_TAPS : 1;
+    if (!kn.tab) { // the nearest frame (and with emphasis those nearest the instants before)
+        for (int n = 0; n < taps; n++) {
+            long j = (long)floor(t - n * per + 0.5);
+            double c = m->emph ? machine_pre[n] : 1;
+            j = j < 0 ? 0 : j >= frames ? frames - 1 : j;
+            acc[0] += c * data[j * ch], acc[1] += c * data[j * ch + ch - 1];
+        }
     } else {
         double scale = per > 1 ? 1 / per : 1; // the filter is set by the lower of the two rates
-        long lo = (long)ceil(t - kn.post / scale), hi = (long)floor(t + kn.pre / scale);
+        long lo = (long)ceil(t - (taps - 1) * per - kn.post / scale), hi = (long)floor(t + kn.pre / scale);
         double sum = 0; // the weights add up to one (as the engine's banks' do): a steady level stays steady
-        for (long j = lo; j <= hi; j++) sum += machine_weight(&kn, t - (double)j, scale);
+        for (long j = lo; j <= hi; j++) sum += machine_weight_for(m, &kn, t - (double)j, scale, per);
         double g = sum > 0.5 ? 1 / sum : 1;
         for (long j = lo < 0 ? 0 : lo; j <= hi && j < frames; j++) {
-            double h = machine_weight(&kn, t - (double)j, scale) * g;
+            double h = machine_weight_for(m, &kn, t - (double)j, scale, per) * g;
             acc[0] += h * data[j * ch];
             if (ch == 2) acc[1] += h * data[j * 2 + 1];
         }

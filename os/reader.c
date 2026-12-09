@@ -42,7 +42,21 @@ float machine_analog_near[(MACHINE_ANALOG_LEN + 2 * MACHINE_NEAR_REACH) * MACHIN
 #define NEAR_CUT 0.47 // cycles a period, the middle of the sinc's transition
 #define NEAR_STEP 8   // table points between the sinc's points in the sum
 
+double machine_pre[MACHINE_PRE_TAPS];
+
+// The raising's weights: (1 - A z) / (B0 + B1 z) as a series in z (one machine period), to a steady level of one.
+static void build_emphasis(void) {
+    double r = -MACHINE_DE_B1 / MACHINE_DE_B0, p = 1, sum = 0;
+    for (int n = 0; n < MACHINE_PRE_TAPS; n++) {
+        machine_pre[n] = (n ? p * r - MACHINE_DE_A * p : 1) / MACHINE_DE_B0;
+        if (n) p *= r;
+        sum += machine_pre[n];
+    }
+    for (int n = 0; n < MACHINE_PRE_TAPS; n++) machine_pre[n] /= sum;
+}
+
 static void build_machine(void) {
+    build_emphasis();
     double i0b = bessel_i0(CLEAN_BETA);
     for (int i = 0; i <= 2 * MACHINE_CROSSINGS * MACHINE_PER; i++) {
         double t = (double)i / MACHINE_PER - MACHINE_CROSSINGS, w = t / MACHINE_CROSSINGS, x = M_PI * t * CLEAN_CUT;
