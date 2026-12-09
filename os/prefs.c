@@ -15,18 +15,12 @@ static const int PPQN[SEQ_RES_COUNT] = {96, 96, 24, 96};
 // The order the wheel shows them in (the MPC60 was added after the others were saved as numbers).
 static const char *const LOOP_CONV[LOOP_CONVS] = {"IMMEDIATE", "AFTER 1ST LOOP"};
 static const int RES_ORDER[SEQ_RES_COUNT] = {SEQ_RES_MPC3000, SEQ_RES_MPC60, SEQ_RES_MPC2000, SEQ_RES_SP1200};
-// Page 1: lights, pads, screen, timing and the Start sequencer values. Page 2: Live Loop
-// Conversion and the Start recording values. Page 3: USB Indiv Out and the wheel. Page 4: how sounds are read. Page 5: the display's light and which pads light.
-enum { PF_BUTTONS, PF_PADS, PF_THRESH, PF_SCREEN, PF_LAYOUT, PF_RES, PF_USBOUT, PF_BPM, PF_BARS, PF_TC, PF_SWING, // page 1
-       PF_LOOPCONV, PF_AUTOROOT, PF_RATE, PF_BITS, PF_AA, PF_NORM, PF_THRU, PF_MODE, PF_KNOB, PF_MUTE, // page 2
-       PF_OUTSDAW, PF_WHEEL, // page 3
-       PF_READER, PF_MACHINE, PF_CLOCK, PF_MBITS, PF_INFILT, PF_NOISE, PF_OUTFILT, // page 4
-       PF_BACKLIGHT, PF_LITPADS, PF_FIELDS }; // page 5
-#define PF_PAGE2 PF_LOOPCONV
-#define PF_PAGE3 PF_OUTSDAW
-#define PF_PAGE4 PF_READER
-#define PF_PAGE5 PF_BACKLIGHT
-#define PF_PAGES 5
+// The settings' fields, in the order they were added (the pages are further down).
+enum { PF_BUTTONS, PF_PADS, PF_THRESH, PF_SCREEN, PF_LAYOUT, PF_RES, PF_USBOUT, PF_BPM, PF_BARS, PF_TC, PF_SWING,
+       PF_LOOPCONV, PF_AUTOROOT, PF_RATE, PF_BITS, PF_AA, PF_NORM, PF_THRU, PF_MODE, PF_KNOB, PF_MUTE,
+       PF_OUTSDAW, PF_WHEEL,
+       PF_READER, PF_MACHINE, PF_CLOCK, PF_MBITS, PF_INFILT, PF_NOISE, PF_OUTFILT,
+       PF_BACKLIGHT, PF_LITPADS, PF_FIELDS };
 static const char *const READERS[READER_MODES] = {"NATIVE", "VARIABLE", "FIXED"};
 static const char *const INFILT[MACHINE_INS] = {"CLEAN", "ANALOG", "OFF"};
 // The FIXED machine in one choice: each sets Clock, Bits and the three under them, which can
@@ -179,15 +173,57 @@ static void change(struct os *s, int f, int d, int shift) {
     if (f >= PF_RATE) record_apply_start(s); // every recording page, now
 }
 
-// The page a field is on: 0 to 4 (Additional Settings, 2, 3, 4, 5).
+// The pages: what is on each, in the order the cursor takes. A page is one subject, named by the
+// rule under its title. (The field numbers above are the order they were added in, and stay.)
+#define PF_PAGES 5
+#define PF_PAGE_MAX 10
+static const struct {
+    const char *subject;
+    int f[PF_PAGE_MAX + 1]; // -1 ends
+} PAGES[PF_PAGES] = {
+    {"Lights and Controls", {PF_BUTTONS, PF_PADS, PF_LITPADS, PF_BACKLIGHT, PF_SCREEN, PF_LAYOUT, PF_THRESH, PF_KNOB, PF_WHEEL, -1}},
+    {"Sequencer", {PF_RES, PF_BPM, PF_BARS, PF_TC, PF_SWING, PF_MUTE, -1}},
+    {"Sound Reader", {PF_READER, PF_MACHINE, PF_CLOCK, PF_MBITS, PF_INFILT, PF_NOISE, PF_OUTFILT, -1}},
+    {"Recording", {PF_LOOPCONV, PF_AUTOROOT, PF_RATE, PF_BITS, PF_AA, PF_NORM, PF_THRU, PF_MODE, -1}},
+    {"USB", {PF_USBOUT, PF_OUTSDAW, -1}},
+};
+// Where each field is on its page: row, and the column of its value.
+static const struct {
+    int row, col;
+} AT[PF_FIELDS] = {
+    [PF_BUTTONS] = {4, 15}, [PF_PADS] = {5, 15},   [PF_LITPADS] = {6, 15}, [PF_BACKLIGHT] = {7, 15}, [PF_SCREEN] = {8, 15}, [PF_LAYOUT] = {9, 15},
+    [PF_THRESH] = {11, 15}, [PF_KNOB] = {12, 15},  [PF_WHEEL] = {13, 15},
+    [PF_RES] = {5, 14},     [PF_BPM] = {7, 14},    [PF_BARS] = {8, 14},    [PF_TC] = {9, 14},        [PF_SWING] = {10, 14}, [PF_MUTE] = {12, 14},
+    [PF_READER] = {4, 12},  [PF_MACHINE] = {5, 12}, [PF_CLOCK] = {6, 12},  [PF_MBITS] = {7, 12},     [PF_INFILT] = {8, 12}, [PF_NOISE] = {9, 12}, [PF_OUTFILT] = {10, 12},
+    [PF_LOOPCONV] = {4, 10}, [PF_AUTOROOT] = {5, 17}, [PF_RATE] = {7, 14}, [PF_BITS] = {8, 14},      [PF_AA] = {9, 14},     [PF_NORM] = {10, 14}, [PF_THRU] = {11, 14}, [PF_MODE] = {12, 14},
+    [PF_USBOUT] = {4, 15},  [PF_OUTSDAW] = {5, 15},
+};
+
+// A field that is there as things are set. The machine's fields are Reader FIXED's; with FIXED the
+// machine has the rate and bits of every take, so the recording ones for them are not.
+static int field_shown(const struct os *s, int f) {
+    if (f == PF_MACHINE || f == PF_CLOCK || f == PF_MBITS || f == PF_INFILT || f == PF_NOISE || f == PF_OUTFILT) return s->reader == READER_FIXED;
+    if (f == PF_RATE || f == PF_BITS || f == PF_AA) return s->reader != READER_FIXED;
+    return 1;
+}
+
 static int page_of(int f) {
-    return f >= PF_PAGE5 ? 4 : f >= PF_PAGE4 ? 3 : f >= PF_PAGE3 ? 2 : f >= PF_PAGE2 ? 1 : 0;
+    for (int p = 0; p < PF_PAGES; p++)
+        for (int i = 0; PAGES[p].f[i] >= 0; i++)
+            if (PAGES[p].f[i] == f) return p;
+    return 0;
+}
+
+// The fields of a page that are shown, in order; how many.
+static int page_fields(const struct os *s, int page, int *list) {
+    int n = 0;
+    for (int i = 0; PAGES[page].f[i] >= 0; i++)
+        if (field_shown(s, PAGES[page].f[i])) list[n++] = PAGES[page].f[i];
+    return n;
 }
 
 void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
-    static const int FIRST[PF_PAGES] = {0, PF_PAGE2, PF_PAGE3, PF_PAGE4, PF_PAGE5};
-    static const int COUNT[PF_PAGES] = {PF_PAGE2, PF_PAGE3 - PF_PAGE2, PF_PAGE4 - PF_PAGE3, PF_PAGE5 - PF_PAGE4, PF_FIELDS - PF_PAGE5};
-    int page = page_of(s->cursor_prefs);
+    int page = page_of(s->cursor_prefs), list[PF_PAGE_MAX], count;
     if (input_down(in, IN_B1)) { // <MIDI>: back to MIDI Settings
         s->screen = OS_MIDI;
         s->rate_edit = 0;
@@ -196,17 +232,20 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     if (input_down(in, IN_B3)) { // <Page 2> and on, round to <Page 1>
         page = (page + 1) % PF_PAGES;
-        s->cursor_prefs = FIRST[page];
+        s->cursor_prefs = PAGES[page].f[0];
         s->rate_edit = 0;
         ui_wake(u, 1);
     }
-    int first = FIRST[page], count = COUNT[page];
-    if (page == 3 && s->reader != READER_FIXED) count = 1; // the machine's fields are FIXED's: not there without it
+    count = page_fields(s, page, list);
+    int at = 0;
+    for (int i = 0; i < count; i++)
+        if (list[i] == s->cursor_prefs) at = i;
+    s->cursor_prefs = list[at]; // (a field that has just gone: the page's first)
     if (in->encoder_press && s->cursor_prefs == PF_RATE && s->start_rate_set && !in->shift) {
         s->rate_edit = !s->rate_edit; // SET: the number, and back
     } else if (os_wheel_moves(s, in)) {
         s->rate_edit = 0;
-        s->cursor_prefs = first + os_cursor_step(s, in, s->cursor_prefs - first, count);
+        s->cursor_prefs = list[os_cursor_step(s, in, at, count)];
     }
     int wheel = os_wheel_value(s, in), pm = input_down(in, IN_PLUS) - input_down(in, IN_MINUS), d = wheel + pm;
     if (d) {
@@ -216,14 +255,15 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
         s->fx_save_at = (s->frame_ms ? s->frame_ms : 1) + 1500; // with the other settings, in a moment
         ui_wake(u, 1);
     }
-    count = page == 3 && s->reader != READER_FIXED ? 1 : COUNT[page]; // (the Reader may just have changed)
+    count = page_fields(s, page, list); // (the Reader may just have changed)
     char v[32];
     lcd_text(u, 0, KEY_ROW, "<MIDI>");
     static const char *const NEXT[PF_PAGES] = {"<Page 2>", "<Page 3>", "<Page 4>", "<Page 5>", "<Page 1>"};
-    static const char *const TITLE[PF_PAGES] = {"Additional Settings", "Additional Settings 2", "Additional Settings 3",
-                                                "Additional Settings 4", "Additional Settings 5"};
     lcd_text(u, 18, KEY_ROW, NEXT[page]);
-    lcd_rule(u, TITLE_ROW, TITLE[page]);
+    snprintf(v, sizeof v, "Additional Settings %d", page + 1);
+    lcd_rule(u, TITLE_ROW, v);
+    lcd_rule(u, 3, PAGES[page].subject);
+    lcd_rule(u, BOTTOM_ROW, 0);
     const char *labels[PF_FIELDS] = {"Button Lights:", "Pad Lights:", "Pad Thresh:", "Screen:", "Layout:", "", "USB Audio Out:", "Start BPM:", "Start Bars:",
                                      "Start TC:", "Start Swing:", "Loop Conv:", "Root Auto-Detect:", "Sample Rate:", "Bit Rate:", "Anti-Aliasing:",
                                      "Normalize:", "Input Thru:", "Rec Mode:", "Knob Mode:", "Track Mute:",
@@ -252,47 +292,40 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
                                      s->seq.mute_next ? "NEXT NOTE" : "AT ONCE", s->outs_daw ? "ON" : "OFF",
                                      s->wheel_fields ? "FIELD" : "VALUE", READERS[s->reader], machine_preset(s) < 0 ? "CUSTOM" : MACHINES[machine_preset(s)].name, clock, mbits,
                                      INFILT[s->machine_in], noise, s->machine_out ? "ON" : "OFF", light, LIT[s->lit_pads]};
-    const int rows[PF_FIELDS] = {3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 4, 12, 4, 5, 6, 7, 8, 9, 10, 4, 8};
-    const int cols[PF_FIELDS] = {14, 14, 14, 7, 7, 14, 14, 12, 12, 12, 12, 10, 17, 14, 14, 14, 14, 14, 14, 11, 12, 13, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9};
-    for (int i = first; i < first + count; i++) {
-        lcd_text(u, 0, rows[i], labels[i]);
-        snprintf(v, sizeof v, " %s ", values[i]);
-        if (s->cursor_prefs == i) lcd_inverse(u, cols[i], rows[i], v);
-        else lcd_text(u, cols[i], rows[i], v);
+    for (int i = 0; i < count; i++) {
+        int f = list[i];
+        lcd_text(u, 0, AT[f].row, labels[f]);
+        snprintf(v, sizeof v, " %s ", values[f]);
+        if (s->cursor_prefs == f) lcd_inverse(u, AT[f].col, AT[f].row, v);
+        else lcd_text(u, AT[f].col, AT[f].row, v);
     }
-    if (page == 0) { // the resolution, and under it the machine whose timing and swing it is taken from (the setting)
+    if (page == 0) {
+        lcd_rule(u, 10, "Pads, Knobs and Wheel");
+    } else if (page == 1) { // the resolution, and under it the machine whose timing and swing it is taken from (the setting)
         snprintf(v, sizeof v, "Sequencer Res: %dPPQN", PPQN[s->seq.res]);
-        lcd_text(u, 0, 8, v);
-    } else if (page == 1) {
-        lcd_rule(u, 5, "Recording Starts With");
-        lcd_rule(u, 12, "Knobs, Slider and Mutes");
-    } else if (page == 4) {
-        lcd_rule(u, 3, "Display");
-        lcd_text(u, 0, 5, "1 (dim) to 6 (full).");
-        lcd_rule(u, 7, "Pads");
-        lcd_text(u, 0, 10, "WITH SOUND: Pad Lights");
-        lcd_text(u, 0, 11, "lights only the pads of");
-        lcd_text(u, 0, 12, "the bank that have a");
-        lcd_text(u, 0, 13, s->pad_lights == PAD_LIGHT_OFF ? "sound. (Pad Lights: OFF)" : "sound. ALL: every pad.");
-        lcd_rule(u, BOTTOM_ROW, 0);
-    } else if (page == 3) {
+        lcd_text(u, 0, 4, v);
+    } else if (page == 2) {
         static const char *const ABOUT[READER_MODES][4] = {
             {"NATIVE: every sound held", "on the engine's 44.1 kHz", "clock, in MPC60 pitch", "steps. As before."},
             {"VARIABLE: a DAC clocked at", "each sound's rate times", "its pitch: no aliasing up,", "the DAC's images down."},
             {"Every sound as the Machine", "would play it.", "", ""}};
-        lcd_rule(u, 3, "Sound Reader");
         for (int i = 0; i < 4; i++) lcd_text(u, 0, (s->reader == READER_FIXED ? 12 : 6) + i, ABOUT[s->reader][i]);
-        lcd_rule(u, BOTTOM_ROW, 0);
+    } else if (page == 3) {
+        if (s->reader != READER_FIXED) {
+            lcd_rule(u, 6, "Recording Starts With");
+        } else { // the machine has them: said, not set
+            static const int HAS[3] = {PF_RATE, PF_BITS, PF_AA};
+            for (int i = 0; i < 3; i++) {
+                lcd_text(u, 0, AT[HAS[i]].row, labels[HAS[i]]);
+                lcd_text(u, AT[HAS[i]].col + 1, AT[HAS[i]].row, "MACHINE");
+            }
+        }
     } else {
-        lcd_rule(u, 3, "USB Indiv Out");
-        lcd_text(u, 0, 6, "ON: what is on each output");
-        lcd_text(u, 0, 7, "goes to the DAW over USB");
-        lcd_text(u, 0, 8, "MIDI (LA DAW names its");
-        lcd_text(u, 0, 9, "tracks from it).");
-        lcd_text(u, 0, 10, "OFF: nothing is sent.");
-        lcd_rule(u, 11, "Jog Wheel");
-        lcd_text(u, 0, 13, s->wheel_fields ? "SHIFT + turn: the value" : "SHIFT + turn: next field");
-        lcd_rule(u, BOTTOM_ROW, 0);
+        lcd_text(u, 0, 7, "ON: what is on each output");
+        lcd_text(u, 0, 8, "goes to the DAW over USB");
+        lcd_text(u, 0, 9, "MIDI (LA DAW names its");
+        lcd_text(u, 0, 10, "tracks from it).");
+        lcd_text(u, 0, 11, "OFF: nothing is sent.");
     }
 }
 

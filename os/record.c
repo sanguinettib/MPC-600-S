@@ -159,7 +159,14 @@ void record_open_convert(struct os *s) {
     s->cursor_record = 0;
 }
 
+// Reader FIXED: the machine has the rate, bits and filter of every take (whole_for_machine), so
+// those fields of the recording pages only say so. Not Convert Sample's: that is asked for.
+static int machine_has(const struct os *s, const struct rec_settings *r, int kind) {
+    return s->reader == READER_FIXED && r != &s->rec_set[2] && (kind == F_BITS || kind == F_RATE || kind == F_AA);
+}
+
 static void change(struct os *s, struct rec_settings *r, int kind, int d) {
+    if (machine_has(s, r, kind)) return;
     switch (kind) {
     case F_MODE: r->mode = (r->mode + (d > 0 ? 1 : REC_MODES - 1)) % REC_MODES; break;
     case F_MONITOR: s->input_thru = d > 0; break;
@@ -206,6 +213,10 @@ static void change(struct os *s, struct rec_settings *r, int kind, int d) {
 }
 
 static void value(const struct os *s, const struct rec_settings *r, int kind, char *b, size_t n) {
+    if (machine_has(s, r, kind)) {
+        snprintf(b, n, " MACHINE ");
+        return;
+    }
     switch (kind) {
     case F_MODE: snprintf(b, n, " %s ", MODES[r->mode]); break;
     case F_MONITOR: snprintf(b, n, " Input Thru %s ", s->input_thru ? "ON" : "OFF"); break;
@@ -752,9 +763,18 @@ static void as_value(const struct os *s, int f, char *b, size_t n) {
         if (s->as_len <= 0) snprintf(b, n, " MANUAL ");
         else snprintf(b, n, " %d.%ds ", s->as_len / 10, s->as_len % 10);
         break;
-    case AF_RATE: snprintf(b, n, " %d.%02dk ", r->rate / 1000, r->rate % 1000 / 10); break;
-    case AF_BITS: snprintf(b, n, " %d ", r->bits); break;
-    case AF_AA: snprintf(b, n, " %s ", r->aa ? "ON" : "OFF"); break;
+    case AF_RATE: // (Reader FIXED: the machine's)
+        if (machine_has(s, r, F_RATE)) snprintf(b, n, " MACH. ");
+        else snprintf(b, n, " %d.%02dk ", r->rate / 1000, r->rate % 1000 / 10);
+        break;
+    case AF_BITS:
+        if (machine_has(s, r, F_BITS)) snprintf(b, n, " MACH. ");
+        else snprintf(b, n, " %d ", r->bits);
+        break;
+    case AF_AA:
+        if (machine_has(s, r, F_AA)) snprintf(b, n, " MACH. ");
+        else snprintf(b, n, " %s ", r->aa ? "ON" : "OFF");
+        break;
     case AF_NORM: snprintf(b, n, " %s ", NORM[s->as_norm]); break;
     case AF_TPL: snprintf(b, n, " %s ", multi_template_name(s->as_tpl)); break;
     }

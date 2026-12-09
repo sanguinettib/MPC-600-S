@@ -226,7 +226,8 @@ struct engine {
         int out;
         float c[2][5];
         struct machine_bank {
-            int rate, clock_hz, in_filter, taps, before; // before: frames ahead of floor(t) the first weight is for
+            int rate, clock_hz, taps, before; // before: frames ahead of floor(t) the first weight is for
+            const float *tab;                 // the filter's table it was made from
             unsigned used;   // when last asked for (the oldest makes way),
             long long block; // and in which block (1 + its first frame): one in use is not made over
             float w[ENGINE_BANK_PHASES + 1][ENGINE_BANK_TAPS]; // a row for each place between two frames

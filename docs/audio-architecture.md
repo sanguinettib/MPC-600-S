@@ -114,12 +114,17 @@ thread while the first plays. (The first version kept it in file-level variables
 ### Measured
 
 Host (Apple M-series, relative to NATIVE, 32 stereo notes): VARIABLE 2.3x at pitch, 7.9x two octaves
-up; FIXED 4.3x (26 kHz ANALOG), 6.9x (40 kHz ANALOG), 6.2x (26 kHz CLEAN). NATIVE itself is very
+up; FIXED about 5x (26 kHz ANALOG), 10x (40 kHz ANALOG: the near-rate filter below is long), 7x (26 kHz CLEAN). NATIVE itself is very
 cheap (0.6 us a note a block here), so in absolute terms FIXED at 40 kHz is about half of what the
 whole worst-case engine with all effects costs. **Not yet measured on the device**: the CPU meter
 with 32 notes decides whether CLEAN needs fewer taps.
 
-ANALOG is an 8-pole Butterworth at 0.42 Fm: 12 dB down at Fm/2 and 27 dB at 0.6 Fm. It is a
+ANALOG is an 8-pole Butterworth at 0.42 Fm: 12 dB down at Fm/2 and 27 dB at 0.6 Fm. For a sound whose rate is
+under 1.5 times the machine's (44.1 kHz on 40 kHz) the same filter is used with everything above
+Fm/2 taken off first by a sinc (`machine_analog_near`): the plain table reaches above half the
+sound's own rate, and reading it at the sound's frames put a tone at the difference of the two
+rates (4.1 kHz, 63 dB under an 808 bass drum, and heard). Every row of weights is also made to
+add up to one. A sound below the machine's rate is always rebuilt with CLEAN. It is a
 character filter, not a clean one; some of what is above half the clock folds back.
 
 ### Known gaps (none hidden)

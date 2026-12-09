@@ -27,26 +27,30 @@ static double kernel(double t) { // a sinc cut off at half the engine's rate, wi
     return (fabs(x) < 1e-9 ? 1 : sin(x) / x) * win;
 }
 
-float machine_clean[MACHINE_CROSSINGS * MACHINE_PER + 2];
+float machine_clean[2 * MACHINE_CROSSINGS * MACHINE_PER + 2];
 float machine_analog[MACHINE_ANALOG_LEN * MACHINE_PER + 2];
+float machine_analog_near[(MACHINE_ANALOG_LEN + 2 * MACHINE_NEAR_REACH) * MACHINE_PER + 2];
 
 // CLEAN: a Kaiser sinc, 80 dB, its transition ending at half the lower rate: flat to 0.79 of it.
 // ANALOG: eight poles, Butterworth, 3 dB down at 0.42 of the lower rate, as the anti-aliasing
 // filters ahead of the old converters were in kind: it rings after an attack, and is not steep:
 // 12 dB down at half the rate, 27 dB at 0.6 of it, so some of what is above folds back.
+// Near: that, through a sinc that is flat to 0.42 of the rate and gone by 0.52.
 #define CLEAN_BETA 7.86
 #define CLEAN_CUT 0.894
 #define ANALOG_FC 0.42
+#define NEAR_CUT 0.47 // cycles a period, the middle of the sinc's transition
+#define NEAR_STEP 8   // table points between the sinc's points in the sum
 
 static void build_machine(void) {
     double i0b = bessel_i0(CLEAN_BETA);
-    for (int i = 0; i <= MACHINE_CROSSINGS * MACHINE_PER; i++) {
-        double t = (double)i / MACHINE_PER, w = t / MACHINE_CROSSINGS, x = M_PI * t * CLEAN_CUT;
-        double win = w >= 1 ? 0 : bessel_i0(CLEAN_BETA * sqrt(1 - w * w)) / i0b;
-        machine_clean[i] = (float)((x < 1e-9 ? 1 : sin(x) / x) * CLEAN_CUT * win);
+    for (int i = 0; i <= 2 * MACHINE_CROSSINGS * MACHINE_PER; i++) {
+        double t = (double)i / MACHINE_PER - MACHINE_CROSSINGS, w = t / MACHINE_CROSSINGS, x = M_PI * t * CLEAN_CUT;
+        double win = fabs(w) >= 1 ? 0 : bessel_i0(CLEAN_BETA * sqrt(1 - w * w)) / i0b;
+        machine_clean[i] = (float)((fabs(x) < 1e-9 ? 1 : sin(x) / x) * CLEAN_CUT * win);
     }
     // The analog filter's answer to an impulse, run finely enough (MACHINE_PER steps a period) to be the analog one.
-    enum { N = MACHINE_ANALOG_LEN * MACHINE_PER };
+    enum { N = MACHINE_ANALOG_LEN * MACHINE_PER, R = MACHINE_NEAR_REACH * MACHINE_PER };
     static double h[N + 1];
     double c[4][5], z[4][2] = {{0}};
     double k = tan(M_PI * ANALOG_FC / MACHINE_PER);
@@ -66,7 +70,24 @@ static void build_machine(void) {
         }
         h[i] = x, sum += x;
     }
-    for (int i = 0; i <= N; i++) machine_analog[i] = (float)(h[i] / sum * MACHINE_PER); // unity at DC
+    for (int i = 0; i <= N; i++) h[i] *= MACHINE_PER / sum; // unity at DC
+    for (int i = 0; i <= N; i++) machine_analog[i] = (float)h[i];
+    // Near: h through the sinc, summed every NEAR_STEP table points (h is smooth at that scale).
+    static double lp[2 * R / NEAR_STEP + 1];
+    double lsum = 0;
+    for (int m = 0; m <= 2 * R / NEAR_STEP; m++) {
+        double t = (double)(m * NEAR_STEP - R) / MACHINE_PER, w = t / MACHINE_NEAR_REACH, x = 2 * M_PI * NEAR_CUT * t;
+        double win = fabs(w) >= 1 ? 0 : bessel_i0(CLEAN_BETA * sqrt(1 - w * w)) / i0b;
+        lp[m] = (fabs(x) < 1e-9 ? 1 : sin(x) / x) * win, lsum += lp[m];
+    }
+    for (int i = 0; i <= N + 2 * R; i++) { // the table's point i is the instant (i - R) table points after the impulse
+        double acc = 0;
+        for (int m = 0; m <= 2 * R / NEAR_STEP; m++) {
+            int at = i - m * NEAR_STEP; // h's point: (i - R) - (m * NEAR_STEP - R)
+            if (at >= 0 && at <= N) acc += h[at] * lp[m];
+        }
+        machine_analog_near[i] = (float)(acc / lsum);
+    }
 }
 
 static void build(void) {

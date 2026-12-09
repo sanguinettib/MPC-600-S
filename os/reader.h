@@ -52,11 +52,25 @@ extern float reader_step[READER_PHASES + 1][READER_TAPS]; // the band-limited st
 enum { MACHINE_IN_CLEAN, MACHINE_IN_ANALOG, MACHINE_IN_OFF, MACHINE_INS };
 #define MACHINE_NOISE_MIN 54 // the loudest noise, dB below full scale
 #define MACHINE_NOISE_MAX 96 // the quietest
-#define MACHINE_PER 256      // table points in one period of the lower rate
-#define MACHINE_CROSSINGS 24 // CLEAN: a windowed sinc, this many zero crossings a side
-#define MACHINE_ANALOG_LEN 16 // ANALOG: the filter's ringing, this many periods long
-extern float machine_clean[MACHINE_CROSSINGS * MACHINE_PER + 2];
+#define MACHINE_PER 256 // table points in one period of the lower rate
+// A filter as its answer to an impulse, tabulated from `pre` periods before the impulse to `post`
+// after it (periods of the lower of the two rates). CLEAN is a windowed sinc, as much before as
+// after. ANALOG is an analog filter's: nothing before, ringing after. ANALOG for a sound whose
+// rate is near the machine's is the same filter with what lies above half the machine's clock
+// taken off first (machine_analog_near): such a sound has nothing up there for the filter to let
+// through, and a table that reaches up there cannot be read at so few points without the reading
+// itself putting a tone in (the difference of the two rates: 4.1 kHz for 44.1 kHz on 40 kHz).
+struct machine_kernel {
+    const float *tab;
+    int pre, post;
+};
+#define MACHINE_CROSSINGS 24
+#define MACHINE_ANALOG_LEN 16
+#define MACHINE_NEAR_REACH 25 // the taking off's own reach, each side
+#define MACHINE_NEAR 1.5      // "near": the sound's rate under this many times the machine's
+extern float machine_clean[2 * MACHINE_CROSSINGS * MACHINE_PER + 2];
 extern float machine_analog[MACHINE_ANALOG_LEN * MACHINE_PER + 2];
+extern float machine_analog_near[(MACHINE_ANALOG_LEN + 2 * MACHINE_NEAR_REACH) * MACHINE_PER + 2];
 
 struct machine {
     int clock_hz, bits, in_filter;
@@ -101,46 +115,52 @@ static inline int machine_filter_for(const struct machine *m, int rate) {
     return rate < m->clock_hz ? MACHINE_IN_CLEAN : m->in_filter;
 }
 
+// The filter's table for a sound at `rate`; tab NULL when there is nothing to filter (the sound is
+// at the machine's rate, or In Filter is OFF: the nearest frame is taken as it is).
+static inline struct machine_kernel machine_kernel_for(const struct machine *m, int rate) {
+    int filter = machine_filter_for(m, rate);
+    if (rate == m->clock_hz || filter == MACHINE_IN_OFF) return (struct machine_kernel){0, 0, 0};
+    if (filter == MACHINE_IN_CLEAN) return (struct machine_kernel){machine_clean, MACHINE_CROSSINGS, MACHINE_CROSSINGS};
+    if (rate < MACHINE_NEAR * m->clock_hz) return (struct machine_kernel){machine_analog_near, MACHINE_NEAR_REACH, MACHINE_ANALOG_LEN + MACHINE_NEAR_REACH};
+    return (struct machine_kernel){machine_analog, 0, MACHINE_ANALOG_LEN};
+}
+
+// The kernel's weight for a frame `d` frames before the instant (after it: negative), the lower
+// rate `scale` of the sound's.
+static inline double machine_weight(const struct machine_kernel *kn, double d, double scale) {
+    double u = (d * scale + kn->pre) * MACHINE_PER;
+    if (u < 0 || u >= (double)((kn->pre + kn->post) * MACHINE_PER)) return 0;
+    long i = (long)u;
+    return (kn->tab[i] + (u - (double)i) * (kn->tab[i + 1] - kn->tab[i])) * scale;
+}
+
 // Sample k of `frames` frames of `ch` channels at `rate`, as the machine holds it. (The plain
 // way; the engine has a faster one for the middle of a sound, checked against this.)
 static inline void machine_fetch(const struct machine *m, const float *data, long frames, int ch, int rate, long k, float *l, float *r) {
     double per = (double)rate / m->clock_hz, t = (double)k * per; // the sound's frames to one of the machine's; where k is in it
     double acc[2] = {0, 0};
-    int filter = machine_filter_for(m, rate);
-    if (rate == m->clock_hz || filter == MACHINE_IN_OFF) { // already the machine's own, or taken as it is (what does not fit folds back)
+    struct machine_kernel kn = machine_kernel_for(m, rate);
+    if (!kn.tab) {
         long j = (long)(t + 0.5);
         j = j < 0 ? 0 : j >= frames ? frames - 1 : j;
         acc[0] = data[j * ch], acc[1] = data[j * ch + ch - 1];
     } else {
         double scale = per > 1 ? 1 / per : 1; // the filter is set by the lower of the two rates
-        const float *tab = filter == MACHINE_IN_ANALOG ? machine_analog : machine_clean;
-        long lo, hi, len;
-        if (filter == MACHINE_IN_ANALOG) { // what has been: a filter that rings after, never before
-            len = MACHINE_ANALOG_LEN * MACHINE_PER;
-            hi = (long)floor(t), lo = (long)ceil(t - MACHINE_ANALOG_LEN / scale);
-        } else {
-            len = MACHINE_CROSSINGS * MACHINE_PER;
-            hi = (long)floor(t + MACHINE_CROSSINGS / scale), lo = (long)ceil(t - MACHINE_CROSSINGS / scale);
-        }
-        if (lo < 0) lo = 0;
-        if (hi > frames - 1) hi = frames - 1;
-        double us = scale * MACHINE_PER;
-        for (long j = lo; j <= hi; j++) {
-            double u = fabs(t - (double)j) * us;
-            long i = (long)u;
-            if (i >= len) continue;
-            double h = tab[i] + (u - (double)i) * (tab[i + 1] - tab[i]);
+        long lo = (long)ceil(t - kn.post / scale), hi = (long)floor(t + kn.pre / scale);
+        double sum = 0; // the weights add up to one (as the engine's banks' do): a steady level stays steady
+        for (long j = lo; j <= hi; j++) sum += machine_weight(&kn, t - (double)j, scale);
+        double g = sum > 0.5 ? 1 / sum : 1;
+        for (long j = lo < 0 ? 0 : lo; j <= hi && j < frames; j++) {
+            double h = machine_weight(&kn, t - (double)j, scale) * g;
             acc[0] += h * data[j * ch];
             if (ch == 2) acc[1] += h * data[j * 2 + 1];
         }
-        acc[0] *= scale, acc[1] *= scale;
-        if (ch != 2) acc[1] = acc[0];
     }
     *l = machine_word(m, (float)acc[0], k, 0, frames);
     *r = ch == 2 ? machine_word(m, (float)acc[1], k, 1, frames) : *l;
 }
 
-void reader_init(void);                                   // builds it (once; any thread, before audio)
+void reader_init(void); // builds the tables (once; any thread, before audio)
 
 // A clock edge `ago` output samples (0 up to 1) before the output sample about to be read: the
 // DAC goes to l (and r). ring[c][head .. head + READER_TAPS) is always inside the buffer (it is

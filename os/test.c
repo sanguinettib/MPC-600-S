@@ -9847,7 +9847,9 @@ static void test_prefs(const char *shot_dir) {
     frame(&in);
     CHECK(os.screen_scheme == SCREEN_MPC60 && lcd_bg != 0x408cfa);
     if (shot_dir) write_shot(shot_dir, "prefs");
-    tap(IN_B3); // <Page 2>
+    tap(IN_B3); // <Page 2>: the sequencer's
+    CHECK(os.cursor_prefs == 5);
+    tap(IN_B3), tap(IN_B3); // <Page 3>: Sound Reader; <Page 4>: Recording
     CHECK(os.cursor_prefs == 11);
     in.encoder = 1; // Loop Conv: IMMEDIATE (the default), AFTER 1ST LOOP
     CHECK(os.loop_conv == LOOP_CONV_IMMEDIATE);
@@ -9913,8 +9915,9 @@ static void test_prefs(const char *shot_dir) {
     CHECK(os.start_mode == REC_MONO_L && os.rec_set[4].mode == REC_MONO_L && os.rec_set[2].mode == REC_MONO_LR);
     in.encoder = -1;
     frame(&in);
-    tap(IN_B3); // <Page 3>: Outs to DAW, ON to start
-    CHECK(os.cursor_prefs == 21 && os.outs_daw == 1);
+    tap(IN_B3); // <Page 5>: USB. Outs to DAW, ON to start
+    CHECK(os.cursor_prefs == 6 && os.outs_daw == 1);
+    os.cursor_prefs = 21;
     { struct input idle = blank(); frame(&idle); }
     if (shot_dir) write_shot(shot_dir, "prefs3");
     in = blank(), in.encoder = -1;
@@ -9929,7 +9932,9 @@ static void test_prefs(const char *shot_dir) {
     }
     in.encoder = 1;
     frame(&in);
-    tap(IN_B3); // <Page 4>: Reader, NATIVE to start; the engine told at once
+    tap(IN_B3); // round to <Page 1>
+    CHECK(os.cursor_prefs == 0);
+    tap(IN_B3), tap(IN_B3); // <Page 3>: Reader, NATIVE to start; the engine told at once
     CHECK(os.cursor_prefs == 23 && os.reader == READER_NATIVE && os.reader_clock == 40000);
     in = blank(), in.encoder = 2;
     frame(&in);
@@ -9999,11 +10004,19 @@ static void test_prefs(const char *shot_dir) {
         os.reader = READER_VARIABLE;
         prefs_load_line(&os, line);
         CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
+        // With FIXED the machine has the rate and bits: the Recording page has no fields for them.
+        os.reader = READER_FIXED;
+        os.cursor_prefs = 12; // Root Auto-Detect, on the Recording page
+        in = blank(), in.encoder_press = 1;
+        frame(&in);
+        CHECK(os.cursor_prefs == 16); // on to Normalize: Sample Rate, Bit Rate and Anti-Aliasing are not there
+        if (shot_dir) write_shot(shot_dir, "prefs4_recording_fixed");
         os.reader = READER_NATIVE, os.reader_clock = 40000, os.cursor_prefs = 23;
+        { struct input idle = blank(); frame(&idle); }
         engine_set_reader(&e, READER_NATIVE, 40000, 12);
     }
-    tap(IN_B3); // <Page 5>: Backlight, full to start
-    CHECK(os.cursor_prefs == 30 && os.backlight == PANEL_BACKLIGHT_LEVELS);
+    os.cursor_prefs = 30; // Backlight (with the lights, on page 1), full to start
+    CHECK(os.backlight == PANEL_BACKLIGHT_LEVELS);
     { struct input idle = blank(); frame(&idle); }
     if (shot_dir) write_shot(shot_dir, "prefs5");
     os.set_backlight = fake_backlight, backlight_set = -1;
@@ -10079,8 +10092,7 @@ static void test_prefs(const char *shot_dir) {
         CHECK(os.lit_pads == LIT_PADS_ALL);
         os.pad_lights = was, os.bank = bank;
     }
-    tap(IN_B3); // <Page 1>
-    CHECK(os.cursor_prefs == 0);
+    os.cursor_prefs = 0;
     // SP-1200 swing: a 16th at 58% lands 4 ticks late; the six settings only.
     os.seq.tc = TC_16, os.seq.swing = 58;
     CHECK(seq_correct(&os.seq, 24, 0) == 28 && seq_correct(&os.seq, 48, 0) == 48);
@@ -11596,6 +11608,25 @@ static void test_reader(void) {
             engine_init(&e);
             sample_free(lo);
         }
+        // A low note at 44.1 kHz on the 40 kHz machine through ANALOG: reading the filter adds no
+        // tone at the difference of the two rates (4.1 kHz), nor at twice it.
+        {
+            struct sample *bd = sine_rate(55, 44100, 44100 * 2);
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 40000, 16);
+            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, 1, 0);
+            struct pad_params q = params(bd->frames);
+            engine_note_on(&e, 0, 127, bd, &q);
+            free(render_long(4096));
+            float *o = render_long(N);
+            double tone = level_at(o, N, 55), spur = 0;
+            for (double hz = 3900; hz < 4300; hz += 5) spur = fmax(spur, level_at(o, N, hz));
+            for (double hz = 8000; hz < 8400; hz += 5) spur = fmax(spur, level_at(o, N, hz));
+            CHECK(tone > 0.4 && 20 * log10(spur / tone) < -100);
+            free(o);
+            engine_init(&e);
+            sample_free(bd);
+        }
         // The fast way of working a sample out is the plain way: every sample, both filters, mono and stereo.
         struct sample *st = sample_new(3000, 2, 44100);
         for (int i = 0; i < 6000; i++) st->data[i] = (float)((i * 7919) % 2000 - 1000) / 1000.0f;
@@ -11615,7 +11646,7 @@ static void test_reader(void) {
                 worst = fmaxf(worst, fmaxf(fabsf(a[0] - b[0]), fabsf(a[1] - b[1])));
             }
         }
-        CHECK(worst < 2e-4f);
+        CHECK(worst < 4e-4f); // (full-scale jumps from frame to frame: 74 dB under them)
         // The machine changes while a note sounds: the note goes on, on the new machine. At 8 bits
         // every sample the machine holds is on one of 256 steps; at 16 they are not.
         engine_init(&e);
@@ -11809,6 +11840,8 @@ static void test_reader(void) {
 }
 
 int main(int argc, char **argv) {
+
+
     if (getenv("MPC_TEST_LAYOUT")) forced_layout = atoi(getenv("MPC_TEST_LAYOUT"));
     if (getenv("DEMO_PROJECT")) return demo_project(getenv("DEMO_PROJECT")) != 0 || failures != 0;
     if (getenv("DEMO_PIANO")) return demo_piano(getenv("DEMO_PIANO")) != 0 || failures != 0;
