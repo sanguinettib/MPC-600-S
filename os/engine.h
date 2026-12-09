@@ -21,6 +21,9 @@
 #define ENGINE_VOICES 32
 #define ENGINE_RING 1024 // room to send a whole program's pads, both DRUM and S600, at once
 #define ENGINE_RETIRE_MAX 32
+#define ENGINE_BANKS 6          // the FIXED machine's input filter: pairs of rates kept ready,
+#define ENGINE_BANK_PHASES 128  // places between two frames, and the most frames one sample reaches over
+#define ENGINE_BANK_TAPS 320
 #define ENGINE_SENDS 9    // Track FX: each track's sends to the nine effects
 #define ENGINE_TRACKS 100 // track numbers as events carry them: 1 + the track, 0 none
 #define ENGINE_OUTS 8     // USB individual outputs: eight mono channels, a stereo out using two
@@ -216,6 +219,19 @@ struct engine {
     } bus[ENGINE_BUSES];
     // How sounds are read (READER_*) and the FIXED reader's clock: each note takes them as it starts.
     atomic_int reader, reader_clock, reader_bits;
+    // The FIXED machine as the block being rendered has it (the thread rendering this engine):
+    // what it is, its output filter's coefficients, and its input filter's weights by pair of rates.
+    struct {
+        struct machine m;
+        int out;
+        float c[2][5];
+        struct machine_bank {
+            int rate, clock_hz, in_filter, taps, before; // before: frames ahead of floor(t) the first weight is for
+            unsigned used;
+            float w[ENGINE_BANK_PHASES + 1][ENGINE_BANK_TAPS]; // a row for each place between two frames
+        } banks[ENGINE_BANKS];
+        unsigned bank_clock;
+    } mach;
     atomic_int machine_smooth; // its pitch: 0 STEPPED, 1 SMOOTH
     atomic_int machine_in, machine_noise, machine_out; // the FIXED machine's input filter (MACHINE_IN_*), converter noise, output filter
     long long now; // audio thread: frames rendered so far (the shared fixed clock's time)
@@ -295,7 +311,9 @@ void engine_set_machine(struct engine *e, int in_filter, int noise, int out_filt
 // How the machine pitches: 0 STEPPED (the sample at or before each tick's place: dropped and
 // repeated samples, as the fixed-clock drum machines), 1 SMOOTH (a line between two samples).
 void engine_set_machine_pitch(struct engine *e, int smooth);
-void engine_test_machine_sample(const struct sample *s, long k, float *l, float *r); // tests: sample k as the last block's machine holds it
+// Another engine's reader and machine, for rendering as it would (a bounce).
+void engine_copy_reader(struct engine *to, const struct engine *from);
+void engine_test_machine_sample(struct engine *e, const struct sample *s, long k, float *l, float *r); // tests: sample k as the last block's machine holds it
 void engine_set_bend(struct engine *e, int value); // -8192..8191, any thread
 void engine_set_mod(struct engine *e, int value);  // 0..127
 int engine_update(struct engine *e, int pad, const struct pad_params *p);

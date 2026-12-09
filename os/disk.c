@@ -1116,6 +1116,7 @@ static int render(struct os *s, int song, int which, int track, int mono, const 
     struct fx_inserts *ic = calloc(1, sizeof *ic); // the insert effects, fresh, as set now
     if (!e || !q || !m || !ic) goto done;
     engine_init(e);
+    engine_copy_reader(e, s->engine); // sounds read as they are heard: the same reader, the same machine
     memcpy(e->pad, s->engine->pad, sizeof e->pad); // every pad as the engine has it now
     memcpy(e->bus, s->engine->bus, sizeof e->bus); // the track EQs
     memcpy(e->km, s->engine->km, sizeof e->km);       // S600 MULTI instruments: their key maps

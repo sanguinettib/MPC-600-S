@@ -13,6 +13,10 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 enum { READER_NATIVE, READER_VARIABLE, READER_FIXED, READER_MODES };
 
@@ -34,7 +38,7 @@ struct reader {
     long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), its value,
     float memo[2], memo_next[2]; // and (has_next) the one after it, for SMOOTH pitch
     int has_next;
-    float ring[2][READER_TAPS]; // each step's part still to come, by output sample
+    float ring[2][READER_TAPS * 2]; // each step's part still to come, by output sample, from head on
 };
 
 extern float reader_step[READER_PHASES + 1][READER_TAPS]; // the band-limited step, less 1
@@ -114,7 +118,8 @@ static inline void machine_fetch(const struct machine *m, const float *data, lon
 void reader_init(void);                                   // builds it (once; any thread, before audio)
 
 // A clock edge `ago` output samples (0 up to 1) before the output sample about to be read: the
-// DAC goes to l (and r).
+// DAC goes to l (and r). ring[c][head .. head + READER_TAPS) is always inside the buffer (it is
+// twice as long, and slid back as the head reaches the middle), so the sum is over plain runs.
 static inline void reader_edge(struct reader *rd, double ago, float l, float r, int stereo) {
     float ph = (float)ago * READER_PHASES;
     int p = (int)ph;
@@ -127,9 +132,16 @@ static inline void reader_edge(struct reader *rd, double ago, float l, float r, 
         float d = v[c] - rd->held[c];
         if (d == 0.0f) continue;
         rd->held[c] = v[c];
-        float *ring = rd->ring[c];
-        int h = rd->head;
-        for (int j = 0; j < READER_TAPS; j++) ring[(h + j) & (READER_TAPS - 1)] += d * (a[j] + f * (b[j] - a[j]));
+        float *ring = rd->ring[c] + rd->head;
+#ifdef __ARM_NEON
+        float32x4_t vf = vdupq_n_f32(f), vd = vdupq_n_f32(d);
+        for (int j = 0; j < READER_TAPS; j += 4) {
+            float32x4_t wa = vld1q_f32(a + j), w = vmlaq_f32(wa, vsubq_f32(vld1q_f32(b + j), wa), vf);
+            vst1q_f32(ring + j, vmlaq_f32(vld1q_f32(ring + j), w, vd));
+        }
+#else
+        for (int j = 0; j < READER_TAPS; j++) ring[j] += d * (a[j] + f * (b[j] - a[j]));
+#endif
     }
 }
 
@@ -137,14 +149,43 @@ static inline void reader_edge(struct reader *rd, double ago, float l, float r, 
 static inline void reader_out(struct reader *rd, float *l, float *r, int stereo) {
     int h = rd->head;
     *l = rd->held[0] + rd->ring[0][h];
-    rd->ring[0][h] = 0;
-    if (stereo) {
-        *r = rd->held[1] + rd->ring[1][h];
-        rd->ring[1][h] = 0;
-    } else {
-        *r = *l;
+    *r = stereo ? rd->held[1] + rd->ring[1][h] : *l;
+    if (++h == READER_TAPS) { // the half read is done with: the half to come slides back
+        for (int c = 0; c <= (stereo != 0); c++) {
+            memcpy(rd->ring[c], rd->ring[c] + READER_TAPS, READER_TAPS * sizeof(float));
+            memset(rd->ring[c] + READER_TAPS, 0, READER_TAPS * sizeof(float));
+        }
+        h = 0;
     }
-    rd->head = (h + 1) & (READER_TAPS - 1);
+    rd->head = h;
+}
+
+// The sum of n frames (ch channels, interleaved) each by its weight, the weights a line g of the
+// way from row w0 to row w1: one machine sample's filter.
+static inline void machine_dot(const float *x, int ch, const float *w0, const float *w1, float g, int n, float *l, float *r) {
+    int i = 0;
+    float a[2] = {0, 0}, b[2] = {0, 0};
+#ifdef __ARM_NEON
+    float32x4_t al = vdupq_n_f32(0), bl = al, ar = al, br = al;
+    if (ch == 2) {
+        for (; i + 4 <= n; i += 4) {
+            float32x4x2_t d = vld2q_f32(x + i * 2);
+            float32x4_t u = vld1q_f32(w0 + i), v = vld1q_f32(w1 + i);
+            al = vmlaq_f32(al, u, d.val[0]), bl = vmlaq_f32(bl, v, d.val[0]);
+            ar = vmlaq_f32(ar, u, d.val[1]), br = vmlaq_f32(br, v, d.val[1]);
+        }
+    } else {
+        for (; i + 4 <= n; i += 4) {
+            float32x4_t d = vld1q_f32(x + i);
+            al = vmlaq_f32(al, vld1q_f32(w0 + i), d), bl = vmlaq_f32(bl, vld1q_f32(w1 + i), d);
+        }
+    }
+    a[0] = vaddvq_f32(al), b[0] = vaddvq_f32(bl), a[1] = vaddvq_f32(ar), b[1] = vaddvq_f32(br);
+#endif
+    for (; i < n; i++)
+        for (int c = 0; c < ch; c++) a[c] += w0[i] * x[i * ch + c], b[c] += w1[i] * x[i * ch + c];
+    *l = a[0] + g * (b[0] - a[0]);
+    *r = ch == 2 ? a[1] + g * (b[1] - a[1]) : *l;
 }
 
 #endif

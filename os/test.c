@@ -179,6 +179,40 @@ static double worst_block_us(int with_inserts, int with_sends) {
     return ((z.tv_sec - a.tv_sec) * 1e9 + (z.tv_nsec - a.tv_nsec)) / 1e3 / blocks;
 }
 
+// What 32 notes cost with each reader, pitched (a stereo 44.1 kHz sound, no filters): us a block.
+static double reader_block_us(int mode, int clock, int in_filter, int semi) {
+    static struct engine w;
+    engine_init(&w);
+    engine_set_reader(&w, mode, clock, 12);
+    engine_set_machine(&w, in_filter, 0, 1);
+    struct sample *snd = sample_new(44100 * 4, 2, 44100);
+    for (int i = 0; i < snd->frames * 2; i++) snd->data[i] = (float)((i * 7919) % 2000 - 1000) / 4000.0f;
+    struct pad_params p = params(snd->frames);
+    p.semi = semi, p.volume = 20;
+    for (int v = 0; v < ENGINE_VOICES; v++) engine_note_on_key(&w, v, 100, 0, snd, &p);
+    static float blk[256];
+    for (int i = 0; i < 20; i++) engine_render(&w, blk, 128);
+    struct timespec a, z;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int i = 0; i < 300; i++) engine_render(&w, blk, 128);
+    clock_gettime(CLOCK_MONOTONIC, &z);
+    CHECK(atomic_load(&w.voices) == ENGINE_VOICES);
+    engine_init(&w);
+    sample_free(snd);
+    return ((z.tv_sec - a.tv_sec) * 1e9 + (z.tv_nsec - a.tv_nsec)) / 1e3 / 300;
+}
+
+static void test_reader_cost(void) {
+    double native = reader_block_us(READER_NATIVE, 0, 0, 0);
+    printf("  32 stereo notes, a block here: NATIVE %.0f us", native);
+    printf("; VARIABLE %.1fx, +12 %.1fx, +24 %.1fx", reader_block_us(READER_VARIABLE, 0, 0, 0) / native,
+           reader_block_us(READER_VARIABLE, 0, 0, 12) / native, reader_block_us(READER_VARIABLE, 0, 0, 24) / native);
+    printf("; FIXED 40k ANALOG %.1fx, 26k ANALOG %.1fx, 26k CLEAN %.1fx, 8k CLEAN %.1fx, 26k ANALOG -12 %.1fx\n",
+           reader_block_us(READER_FIXED, 40000, MACHINE_IN_ANALOG, 0) / native, reader_block_us(READER_FIXED, 26040, MACHINE_IN_ANALOG, 0) / native,
+           reader_block_us(READER_FIXED, 26040, MACHINE_IN_CLEAN, 0) / native, reader_block_us(READER_FIXED, 8000, MACHINE_IN_CLEAN, 0) / native,
+           reader_block_us(READER_FIXED, 26040, MACHINE_IN_ANALOG, -12) / native);
+}
+
 static void test_cpu_worst(void) {
     double block_us = 128.0 / 44100 * 1e6, voices = worst_block_us(0, 0), without = worst_block_us(0, 1), with = worst_block_us(1, 1);
     printf("  worst case parts here: 32 voices and Master %.1f%%, the 9 sends %.1f%%, the 8 insert slots %.1f%% of a block\n",
@@ -11527,31 +11561,54 @@ static void test_reader(void) {
             struct machine m = {26040, 16, f, 0, 0};
             for (long k = 0; k < 1771; k++) {
                 float a[2], b[2];
-                engine_test_machine_sample(st, k, &a[0], &a[1]);
+                engine_test_machine_sample(&e, st, k, &a[0], &a[1]);
                 machine_fetch(&m, st->data, st->frames, 2, 44100, k, &b[0], &b[1]);
                 worst = fmaxf(worst, fmaxf(fabsf(a[0] - b[0]), fabsf(a[1] - b[1])));
             }
         }
         CHECK(worst < 2e-4f);
-        // The machine changes while a note sounds: the note goes on, on the new machine. 8 bits: 256 steps.
+        // The machine changes while a note sounds: the note goes on, on the new machine. At 8 bits
+        // every sample the machine holds is on one of 256 steps; at 16 they are not.
         engine_init(&e);
-        engine_set_reader(&e, READER_FIXED, 44100, 8); // at the sound's own rate: its samples as they are, in the machine's bits
+        engine_set_reader(&e, READER_FIXED, 24000, 8);
         engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0);
-        p.pan = -50;
         engine_note_on(&e, 0, 127, s, &p);
-        free(render_long(512));
-        float *o = render_long(4096);
-        // at its own rate and pitch the reader passes each sample through (the step's zero crossings), so they are on the 8-bit steps
-        int on_steps = 1;
-        for (int i = 0; i < 4096; i++) on_steps &= fabsf(o[i] / 1.41421356f * 128 - roundf(o[i] / 1.41421356f * 128)) < 2e-2f;
-        free(o);
-        engine_set_reader(&e, READER_FIXED, 44100, 16);
-        o = render_long(4096);
-        int fine = 0;
-        for (int i = 0; i < 4096; i++) fine |= fabsf(o[i] / 1.41421356f * 128 - roundf(o[i] / 1.41421356f * 128)) > 0.2f;
-        CHECK(voices() == 1 && fine);
-        free(o);
-        (void)on_steps;
+        render(128);
+        int on_steps = 1, fine = 0;
+        for (long k = 100; k < 600; k++) {
+            float l, r;
+            engine_test_machine_sample(&e, s, k, &l, &r);
+            on_steps &= fabsf(l * 128 - roundf(l * 128)) < 1e-4f;
+        }
+        engine_set_reader(&e, READER_FIXED, 24000, 16);
+        render(128);
+        for (long k = 100; k < 600; k++) {
+            float l, r;
+            engine_test_machine_sample(&e, s, k, &l, &r);
+            fine |= fabsf(l * 128 - roundf(l * 128)) > 0.2f;
+        }
+        CHECK(on_steps && fine && voices() == 1);
+        // A bounce's engine takes the reader and the machine from the one heard.
+        {
+            static struct engine other;
+            engine_init(&other);
+            engine_set_machine(&e, MACHINE_IN_OFF, 1, 1), engine_set_machine_pitch(&e, 1);
+            engine_copy_reader(&other, &e);
+            CHECK(atomic_load(&other.reader) == READER_FIXED && atomic_load(&other.reader_clock) == 24000 && atomic_load(&other.reader_bits) == 16 &&
+                  atomic_load(&other.machine_in) == MACHINE_IN_OFF && atomic_load(&other.machine_noise) == 1 && atomic_load(&other.machine_out) == 1 &&
+                  atomic_load(&other.machine_smooth) == 1);
+        }
+        // The metronome's click comes half a step late with the clocked readers, as their notes do.
+        for (int mode = READER_NATIVE; mode <= READER_FIXED; mode += 2) {
+            engine_init(&e);
+            engine_set_reader(&e, mode, 40000, 16);
+            engine_click(&e, 0, 0, 100);
+            render(64);
+            int first = -1;
+            for (int i = 0; i < 64 && first < 0; i++)
+                if (block[i * 2] != 0) first = i;
+            CHECK(first >= 0 && first <= 1 + (mode == READER_NATIVE ? 0 : READER_DELAY) && first >= (mode == READER_NATIVE ? 0 : READER_DELAY));
+        }
         // ADC Noise: there, and the same each time the sound plays (it is part of the sound).
         float *take[2];
         for (int t = 0; t < 2; t++) {
@@ -11607,18 +11664,24 @@ static void test_reader(void) {
         CHECK(junk[0] > -45 && junk[1] < junk[0] - 20);
         engine_init(&e);
         sample_free(tn);
-        // A loop is a whole number of the machine's samples: every pass plays the same ones.
+        // A loop is a whole number of the machine's samples, so every pass plays the same ones:
+        // 1001 frames at 44.1 kHz are 500.5 samples of a 22.05 kHz machine, played as 500 or 501,
+        // and the output repeats exactly every 1000 or 1002 frames (the clock's edge every other frame).
         engine_init(&e);
-        engine_set_reader(&e, READER_FIXED, 26040, 16);
+        engine_set_reader(&e, READER_FIXED, 22050, 16);
         engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0);
         struct pad_params lp = params(3000);
-        lp.loop_on = 1, lp.loop = 2000, lp.gate = 1; // 1000 frames: 590.48 of the machine's samples, played as 590
+        lp.loop_on = 1, lp.loop = 1999, lp.gate = 1;
         engine_note_on(&e, 0, 127, st, &lp);
         free(render_long(8192));
-        float *x = render_long(8000);
-        int same = 1; // 590 machine samples are 999.19... output frames: not whole, so compare where the clock's edges line up again (every 1470 frames, 868 ticks: not a whole number of loops either)
-        (void)same;
-        CHECK(voices() == 1);
+        float *x = render_long(8192);
+        int period = 0;
+        for (int cand = 1000; cand <= 1002 && !period; cand += 2) {
+            int same = 1;
+            for (int i = 0; i < 6000; i++) same &= fabsf(x[i] - x[i + cand]) < 1e-5f;
+            if (same) period = cand;
+        }
+        CHECK(period != 0 && voices() == 1);
         free(x);
         engine_init(&e);
         sample_free(s), sample_free(st);
@@ -11732,6 +11795,7 @@ int main(int argc, char **argv) {
     if (getenv("KIT_SPEC")) return kit_build(getenv("KIT_SPEC"), getenv("KIT_OUT"), getenv("KIT_PREVIEW")) != 0 || failures != 0;
     test_one_shot();
     test_reader();
+    test_reader_cost();
     test_src();
     test_keymap();
     test_cpu_worst();
