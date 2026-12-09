@@ -49,7 +49,7 @@ stored sound (as loaded or recorded, any rate, never modified)
 | Stage | Setting | Choices | What it stands for |
 |---|---|---|---|
 | Input filter | In Filter | ANALOG, CLEAN, OFF | The anti-aliasing filter ahead of the ADC |
-| Input noise | ADC Noise | OFF, -96 to -54 dB | The hiss of the input stage, added after the filter and before the rounding: it dithers the converter, and it is frozen into the sound (a hash of k) |
+| Input noise | Noise | OFF, -96 to -54 dB | The hiss of the input stage, added after the filter and before the rounding: it dithers the converter, and it is frozen into the sound (a hash of k) |
 | Converter | Bits | 8 COMP, 8-16 | Its word. Linear, or 8 bits mu-law (255) as the companding DACs of the 8-bit machines. Rounded at the sound's own level, before the note's volume, as a DAC ahead of a VCA |
 | Clock | Clock | 8.0-48.0 kHz | The machine's one sampling rate. Pitch is a 4.12 step through the machine's samples, never smoothed: they are dropped or repeated |
 | Output | Out Filter | ON, OFF | The reconstruction filter; OFF leaves the hold's images |
@@ -133,7 +133,7 @@ character filter, not a clean one; some of what is above half the clock folds ba
 | ANALOG is one generic filter | Not any particular machine's | A steeper elliptic model per preset |
 | No output-stage noise | The machine is silent when nothing plays; real ones hissed | A steady noise at the outputs, if wanted |
 | First note of a new rate pair builds its weights on the audio thread (about 0.2 ms) | Possible click at the smallest period | Build ahead when the setting changes |
-| `os/src.c` has no callers | The recorder's older converters are still in use | Stage 3 |
+| One rate-conversion module (stage 3) not started | The recorder's older converters are still in use; a first `os/src.c` was written and removed until it has callers (commit 8 of the branch) | Stage 3 |
 
 ## 2. What we know
 

@@ -22,6 +22,7 @@
 //   and channel 16 CC 0 and 1 at 127 power the meter and track lights, 0 turns them off.
 #include "panel.h"
 #include "rawmidi_plain.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -710,7 +711,6 @@ static void lights_off(void) {
 // The kernel's backlight device (a PWM, in a few steps: /sys/class/backlight/NAME/brightness,
 // 0 to max_brightness). Level 1..PANEL_BACKLIGHT_LEVELS is spread over its steps from 1 up, so
 // the display never goes fully dark from here.
-#include <dirent.h>
 static struct {
     char dir[96];
     int found, max, original, wanted; // found: 0 not looked for yet, 1 there, -1 none

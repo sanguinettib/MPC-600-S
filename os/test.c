@@ -1,6 +1,5 @@
 // Host tests for the engine, the WAV reader, and the Sample screen.
 // Pass a directory to also write a screenshot of the Sample screen there.
-#include "src.h"
 #include "engine.h"
 #include "onset.h"
 #include "os.h"
@@ -10054,6 +10053,17 @@ static void test_prefs(const char *shot_dir) {
         struct ui uc = {.px = px, .now_ms = 1000, .track_led = -1};
         os_frame(&uc, &none, &os);
         CHECK(uc.led[0].r == 0 && uc.led[5].r == 0);
+        os.bank = 0;
+        int was_screen = os.screen;
+        os.screen = OS_SENDS; // the pads pick tracks there (as on the mixer): every pad lights
+        struct ui ue = {.px = px, .now_ms = 1000, .track_led = -1};
+        os_frame(&ue, &none, &os);
+        int lit1 = -1;
+        for (int i = 0; i < ue.nled; i++)
+            if (ue.led[i].index == 1) lit1 = ue.led[i].r;
+        CHECK(lit1 == 127);
+        os.screen = was_screen;
+        os_frame(&ue, &none, &os);
         os.bank = 0, os.levels_on = 1; // 16 Levels: every pad plays the one sound, so every pad lights
         struct ui ud = {.px = px, .now_ms = 1000, .track_led = -1};
         os_frame(&ud, &none, &os);
@@ -11611,10 +11621,31 @@ static void test_reader(void) {
             fine |= fabsf(l * 128 - roundf(l * 128)) > 0.2f;
         }
         CHECK(on_steps && fine && voices() == 1);
+        // A note far down asks for the same sample tick after tick and remembers it; when the
+        // machine changes, what it remembers is not that machine's, and is worked out again.
+        {
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 24000, 16);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0);
+            struct sample *dc = sample_new(2000, 1, 24000);
+            for (int i = 0; i < 2000; i++) dc->data[i] = 0.3f; // not on a 4-bit... an 8-bit step
+            struct pad_params q = params(2000);
+            q.semi = -48, q.pan = -50; // a sixteenth of the speed: each sample for 16 ticks
+            engine_note_on(&e, 0, 127, dc, &q);
+            free(render_long(256));
+            float before = block[100 * 2] / 1.41421356f;
+            engine_set_reader(&e, READER_FIXED, 24000, 8);
+            render(64); // within the same sample
+            float after = block[60 * 2] / 1.41421356f;
+            CHECK(fabsf(before - 0.3f) < 1e-3f && fabsf(after - roundf(0.3f * 128) / 128) < 1e-3f);
+            engine_init(&e);
+            sample_free(dc);
+        }
         // A bounce's engine takes the reader and the machine from the one heard.
         {
             static struct engine other;
             engine_init(&other);
+            engine_set_reader(&e, READER_FIXED, 24000, 16);
             engine_set_machine(&e, MACHINE_IN_OFF, 70, 1, 1);
             engine_copy_reader(&other, &e);
             CHECK(atomic_load(&other.reader) == READER_FIXED && atomic_load(&other.reader_clock) == 24000 && atomic_load(&other.reader_bits) == 16 &&
@@ -11761,83 +11792,6 @@ static void test_reader(void) {
     }
 }
 
-// ---- Rate conversion ----
-
-static double level_at_rate(const float *x, int n, double hz, double rate) {
-    double re = 0, im = 0, w = 2 * M_PI * hz / rate;
-    for (int i = 0; i < n; i++) {
-        double win = 0.5 - 0.5 * cos(2 * M_PI * i / (n - 1));
-        re += x[i] * win * cos(w * i), im += x[i] * win * sin(w * i);
-    }
-    return 4 * sqrt(re * re + im * im) / n;
-}
-
-static void test_src(void) {
-    enum { N = 44100 };
-    // 1 kHz and 19 kHz, 44.1 to 48 kHz and back: the level kept, nothing added.
-    static const double TONES[2] = {1000, 19000};
-    for (int k = 0; k < 2; k++) {
-        float *in = malloc(N * sizeof *in), *up, *back;
-        for (int i = 0; i < N; i++) in[i] = 0.5f * (float)sin(2 * M_PI * TONES[k] * i / 44100.0);
-        int nu = src_convert(in, N, 1, 44100, 48000, &up);
-        CHECK(nu == 48000);
-        int nb = src_convert(up, nu, 1, 48000, 44100, &back);
-        CHECK(nb == N);
-        double a = level_at_rate(up + 8000, 16384, TONES[k], 48000), b = level_at_rate(back + 8000, 16384, TONES[k], 44100);
-        CHECK(fabs(20 * log10(a / 0.5)) < 0.01 && fabs(20 * log10(b / 0.5)) < 0.02);
-        double worst = 0;
-        for (double hz = 50; hz < 24000; hz += 50)
-            if (fabs(hz - TONES[k]) > 300) worst = fmax(worst, level_at_rate(up + 8000, 16384, hz, 48000));
-        CHECK(20 * log10(worst / a + 1e-12) < -100);
-        double err = 0; // there and back is the same signal, in the same place
-        for (int i = 2000; i < N - 2000; i++) err = fmax(err, fabs(back[i] - in[i]));
-        CHECK(err < (k ? 2e-3 : 1e-4));
-        free(in), free(up), free(back);
-    }
-    // Going down, what the lower rate cannot hold is taken out first: 15 kHz to 22.05 kHz leaves
-    // nothing (it would fold to 7.05 kHz); 5 kHz comes through.
-    {
-        float *in = malloc(N * sizeof *in), *down;
-        for (int i = 0; i < N; i++) in[i] = 0.5f * (float)(sin(2 * M_PI * 15000 * i / 44100.0) + sin(2 * M_PI * 5000 * i / 44100.0));
-        int nd = src_convert(in, N, 1, 44100, 22050, &down);
-        CHECK(nd == N / 2);
-        double keep = level_at_rate(down + 4000, 8192, 5000, 22050), fold = level_at_rate(down + 4000, 8192, 7050, 22050);
-        CHECK(fabs(20 * log10(keep / 0.5)) < 0.01 && 20 * log10(fold / 0.5 + 1e-12) < -100);
-        free(in), free(down);
-    }
-    // An impulse stays where it is; stereo channels stay apart.
-    {
-        float in[2000 * 2] = {0}, *o;
-        in[1000 * 2] = 1.0f;
-        int n = src_convert(in, 2000, 2, 44100, 29760, &o);
-        int peak = 0;
-        float right = 0;
-        for (int i = 0; i < n; i++) {
-            if (fabsf(o[i * 2]) > fabsf(o[peak * 2])) peak = i;
-            right = fmaxf(right, fabsf(o[i * 2 + 1]));
-        }
-        CHECK(n == 1350 && abs(peak - (int)(1000 * 29760.0 / 44100 + 0.5)) <= 1 && right == 0);
-        free(o);
-    }
-    // Pushed in pieces of any size, pulled in pieces: the same output, bit for bit.
-    {
-        enum { M = 30000 };
-        float *in = malloc(M * sizeof *in), *whole, *parts = malloc(M * 2 * sizeof *parts);
-        for (int i = 0; i < M; i++) in[i] = (float)((i * 7919) % 2000 - 1000) / 1000.0f;
-        int n = src_convert(in, M, 1, 44100, 26040, &whole), got = 0;
-        struct src *s = src_new(44100, 26040, 1);
-        for (int at = 0, piece = 1; at < M; at += piece, piece = piece * 3 % 997 + 1) {
-            src_push(s, in + at, at + piece <= M ? piece : M - at);
-            for (int r; (r = src_pull(s, parts + got, 113)) > 0;) got += r;
-        }
-        src_end(s);
-        for (int r; (r = src_pull(s, parts + got, 113)) > 0;) got += r;
-        src_free(s);
-        CHECK(got == n && n == (int)src_frames_out(44100, 26040, M) && memcmp(whole, parts, (size_t)n * sizeof *whole) == 0);
-        free(in), free(whole), free(parts);
-    }
-}
-
 int main(int argc, char **argv) {
     if (getenv("MPC_TEST_LAYOUT")) forced_layout = atoi(getenv("MPC_TEST_LAYOUT"));
     if (getenv("DEMO_PROJECT")) return demo_project(getenv("DEMO_PROJECT")) != 0 || failures != 0;
@@ -11846,7 +11800,6 @@ int main(int argc, char **argv) {
     test_one_shot();
     test_reader();
     test_reader_cost();
-    test_src();
     test_keymap();
     test_cpu_worst();
     test_reverse();

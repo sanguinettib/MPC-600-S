@@ -2413,12 +2413,16 @@ static int bank_of_tracks(const struct os *s) {
 }
 
 // Lit Pads WITH SOUND: the pads of the bank shown that have a sound. Every pad counts where a
-// pad is not its own sound: a bank of tracks, a MIDI track (the pads play notes elsewhere) and
-// 16 Levels (every pad plays the one sound).
+// pad is not its own sound.
 static unsigned pads_with_sound(struct os *s) {
     int type, channel;
     active_track(s, &type, &channel);
-    if (s->lit_pads != LIT_PADS_SOUND || bank_of_tracks(s) || type == TRACK_MIDI || s->levels_on) return 0xffff;
+    // As the pad handler has it: pads pick tracks on the mixer's pages, Track Mute by track and
+    // the outputs by track; a MIDI track's pads play notes elsewhere, except on the pages that
+    // play the program's sounds whatever the track; an S600 program's pads are notes of one sound.
+    int tracks = bank_of_tracks(s) || s->screen == OS_SENDS || s->screen == OS_INSERT || (s->screen == OS_OUTS && s->outs_by_track);
+    int midi = type == TRACK_MIDI && s->screen != OS_SAMPLE && s->screen != OS_LOOP && s->screen != OS_S600;
+    if (s->lit_pads != LIT_PADS_SOUND || tracks || midi || s->levels_on || os_plays_s600(s)) return 0xffff;
     unsigned have = 0;
     for (int i = 0; i < 16; i++) {
         int slot = s->bank * 16 + i;

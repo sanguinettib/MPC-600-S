@@ -249,6 +249,14 @@ static long ticks_to_frames(const struct seq_sequence *q, long ticks) {
     return (long)llround((double)ticks * 600.0 * ENGINE_RATE / ((double)q->tempo10 * SEQ_PPQ));
 }
 
+// Reader FIXED: the machine has its own rate and bits and plays every sound as it would hold it,
+// so a take (of any kind) is kept whole: the page's Rate and Bits wait for another Reader, and
+// the machine can change later. Its 16 bits (or more) stay.
+static struct rec_format whole_for_machine(const struct os *s, struct rec_format f) {
+    if (s->reader == READER_FIXED) f.rate = ENGINE_RATE, f.bits = f.bits > 16 ? f.bits : 16, f.aa = 1;
+    return f;
+}
+
 // The finished take as a sound. An audio track's starts on the sequence's first tick, as
 // it came back through the input.
 static void take_done(struct os *s, struct ui *u) {
@@ -256,10 +264,7 @@ static void take_done(struct os *s, struct ui *u) {
     int page = s->record_page, pitched = page == 0 || page == 1 || page == 4;
     // An instrument is mono: its take is one channel, whatever Mode says (Resample records the mix).
     int mode = s->input_src == INPUT_INST && page != 4 ? REC_MONO_L : r->mode;
-    struct rec_format f = {mode, r->rate, r->bits, r->aa, r->normalize, pitched ? r->pitch : 0, 0, 0};
-    // Reader FIXED: the machine has its own rate and bits, and plays every sound as it would hold
-    // it. The take is kept whole (the page's Rate and Bits wait for another Reader), so the machine can change.
-    if (s->reader == READER_FIXED) f.rate = ENGINE_RATE, f.bits = 16, f.aa = 1;
+    struct rec_format f = whole_for_machine(s, (struct rec_format){mode, r->rate, r->bits, r->aa, r->normalize, pitched ? r->pitch : 0, 0, 0});
     s->rec_sync = page == 1; // an audio track: an empty pad, and a note on the track
     if (page == 1 || (page == 4 && r->what)) { // in time with the sequence: trimmed to it
         pthread_mutex_lock(&s->seq.lock);
@@ -433,7 +438,7 @@ static void start_resample_sequence(struct os *s) {
     const struct seq_sequence *q = &s->seq.sequence[s->seq.current];
     s->at_length = ticks_to_frames(q, seq_length(q));
     pthread_mutex_unlock(&s->seq.lock);
-    s->at_latency = 0;
+    s->at_latency = s->reader == READER_NATIVE ? 0 : READER_DELAY; // the clocked readers' notes come out that much late
     atomic_store(&s->rec.thru_resample, s->rec_set[4].thru_record);
     atomic_store(&s->rec.source, 1);
     atomic_store(&s->rec.threshold, 0);
@@ -566,7 +571,7 @@ static void as_take(struct os *s) {
     recorder_discard(&s->rec);
     sample_free(s->as_take[s->as_at]), s->as_take[s->as_at] = 0;
     if (!raw) return;
-    struct rec_format f = {raw->channels == 2 ? REC_STEREO : REC_MONO_L, r->rate, 24, r->aa, 0, 0, 0, 0};
+    struct rec_format f = whole_for_machine(s, (struct rec_format){raw->channels == 2 ? REC_STEREO : REC_MONO_L, r->rate, 24, r->aa, 0, 0, 0, 0});
     s->as_take[s->as_at] = rec_convert(raw, &f);
     sample_free(raw);
 }
@@ -636,7 +641,7 @@ static void as_build(struct os *s, struct ui *u) {
             float peak = 0;
             for (long i = 0; i < (long)t->frames * t->channels; i++) peak = fabsf(t->data[i]) > peak ? fabsf(t->data[i]) : peak;
             float gain = s->as_norm == NORM_ALL && all > 0 ? top / all : s->as_norm == NORM_EACH && peak > 0 ? top / peak : 1.0f;
-            as_quantize(t, gain, r->bits);
+            as_quantize(t, gain, s->reader == READER_FIXED ? 24 : r->bits); // FIXED: kept whole, the machine has the bits
             char name[24], nn[8];
             if (root >= 0) multi_note_name(root, nn, sizeof nn);
             else snprintf(nn, sizeof nn, "%02d", k + 1);
@@ -920,7 +925,7 @@ static void *lp_convert_thread(void *a) {
 static struct rec_format lp_format(const struct os *s) {
     const struct rec_settings *set = &s->rec_set[5];
     int mode = s->input_src == INPUT_INST ? REC_MONO_L : set->mode; // an instrument is mono
-    return (struct rec_format){mode, set->rate, set->bits, set->aa, set->normalize, set->pitch, 0, 0};
+    return whole_for_machine(s, (struct rec_format){mode, set->rate, set->bits, set->aa, set->normalize, set->pitch, 0, 0});
 }
 
 static struct lp_job *lp_start(void *(*fn)(void *), struct lp_job *j) {

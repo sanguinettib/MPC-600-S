@@ -227,10 +227,12 @@ struct engine {
         float c[2][5];
         struct machine_bank {
             int rate, clock_hz, in_filter, taps, before; // before: frames ahead of floor(t) the first weight is for
-            unsigned used;
+            unsigned used;   // when last asked for (the oldest makes way),
+            long long block; // and in which block (1 + its first frame): one in use is not made over
             float w[ENGINE_BANK_PHASES + 1][ENGINE_BANK_TAPS]; // a row for each place between two frames
         } banks[ENGINE_BANKS];
         unsigned bank_clock;
+        unsigned gen; // counts the machine's changes
     } mach;
     atomic_int machine_compand; // 8 bits on the mu-law curve, whatever reader_bits says
     atomic_int machine_in, machine_noise, machine_out; // the FIXED machine's input filter (MACHINE_IN_*), noise (dB below full scale, 0 none), output filter

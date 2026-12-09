@@ -41,7 +41,6 @@ static const struct machine_preset {
     {"MPC 12-BIT", 40000, 12, 0, MACHINE_IN_ANALOG, 76, 1},  // the first MPC: a high clock, filtered, quieter
     {"LATE 16-BIT", 44100, 16, 0, MACHINE_IN_CLEAN, 90, 1}}; // the 16-bit machines that followed: clean
 #define NMACHINES ((int)(sizeof MACHINES / sizeof MACHINES[0]))
-#define MACHINE_DEFAULT 2
 
 static int machine_preset(const struct os *s) { // the one that is set, or -1
     for (int i = 0; i < NMACHINES; i++) {
@@ -195,13 +194,14 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
         ui_wake(u, 1);
         return;
     }
-    if (input_down(in, IN_B3)) { // <Page 2>, <Page 3>, <Page 4>, <Page 1>
+    if (input_down(in, IN_B3)) { // <Page 2> and on, round to <Page 1>
         page = (page + 1) % PF_PAGES;
         s->cursor_prefs = FIRST[page];
         s->rate_edit = 0;
         ui_wake(u, 1);
     }
     int first = FIRST[page], count = COUNT[page];
+    if (page == 3 && s->reader != READER_FIXED) count = 1; // the machine's fields are FIXED's: not there without it
     if (in->encoder_press && s->cursor_prefs == PF_RATE && s->start_rate_set && !in->shift) {
         s->rate_edit = !s->rate_edit; // SET: the number, and back
     } else if (os_wheel_moves(s, in)) {
@@ -216,6 +216,7 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
         s->fx_save_at = (s->frame_ms ? s->frame_ms : 1) + 1500; // with the other settings, in a moment
         ui_wake(u, 1);
     }
+    count = page == 3 && s->reader != READER_FIXED ? 1 : COUNT[page]; // (the Reader may just have changed)
     char v[32];
     lcd_text(u, 0, KEY_ROW, "<MIDI>");
     static const char *const NEXT[PF_PAGES] = {"<Page 2>", "<Page 3>", "<Page 4>", "<Page 5>", "<Page 1>"};
@@ -226,7 +227,7 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
     const char *labels[PF_FIELDS] = {"Button Lights:", "Pad Lights:", "Pad Thresh:", "Screen:", "Layout:", "", "USB Audio Out:", "Start BPM:", "Start Bars:",
                                      "Start TC:", "Start Swing:", "Loop Conv:", "Root Auto-Detect:", "Sample Rate:", "Bit Rate:", "Anti-Aliasing:",
                                      "Normalize:", "Input Thru:", "Rec Mode:", "Knob Mode:", "Track Mute:",
-                                     "Outs to DAW:", "Wheel Turn:", "Reader:", "Machine:", "Clock:", "Bits:", "In Filter:", "ADC Noise:", "Out Filter:", "Backlight:", "Lit Pads:"};
+                                     "Outs to DAW:", "Wheel Turn:", "Reader:", "Machine:", "Clock:", "Bits:", "In Filter:", "Noise:", "Out Filter:", "Backlight:", "Lit Pads:"};
     char bpm[12], sw[8], bars[8], thresh[8], rate[16], bits[8], clock[12], mbits[8], light[8];
     snprintf(light, sizeof light, "%d", s->backlight);
     char noise[12];
@@ -275,15 +276,12 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
         lcd_text(u, 0, 13, s->pad_lights == PAD_LIGHT_OFF ? "sound. (Pad Lights: OFF)" : "sound. ALL: every pad.");
         lcd_rule(u, BOTTOM_ROW, 0);
     } else if (page == 3) {
-        static const char *const ABOUT[READER_MODES][6] = {
-            {"NATIVE: as before, on the", "", "", "MPC 600 S's own clock.", "", ""},
-            {"VARIABLE: a DAC clocked at", "", "", "the sound's rate and pitch.", "", ""},
-            {"Every sound as the Machine", "", "", "", "", ""}};
+        static const char *const ABOUT[READER_MODES][4] = {
+            {"NATIVE: every sound held", "on the engine's 44.1 kHz", "clock, in MPC60 pitch", "steps. As before."},
+            {"VARIABLE: a DAC clocked at", "each sound's rate times", "its pitch: no aliasing up,", "the DAC's images down."},
+            {"Every sound as the Machine", "would play it.", "", ""}};
         lcd_rule(u, 3, "Sound Reader");
-        // (the other readers' words cover the machine's fields, which are FIXED's)
-        if (s->reader == READER_FIXED) lcd_text(u, 0, 13, "would play it."), lcd_text(u, 0, 12, ABOUT[READER_FIXED][0]);
-        else
-            for (int i = 0; i < 2; i++) lcd_text(u, 0, 12 + i, ABOUT[s->reader][i * 3]);
+        for (int i = 0; i < 4; i++) lcd_text(u, 0, (s->reader == READER_FIXED ? 12 : 6) + i, ABOUT[s->reader][i]);
         lcd_rule(u, BOTTOM_ROW, 0);
     } else {
         lcd_rule(u, 3, "USB Indiv Out");

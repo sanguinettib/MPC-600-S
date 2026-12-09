@@ -394,8 +394,7 @@ static struct voice *start_voice(struct engine *e, const struct event *ev, int o
     // the engine's one clock: the note's first edge is that clock's next, wherever the note starts.
     if (ev->pad != ENGINE_CLICK_PAD) v->rd.mode = atomic_load_explicit(&e->reader, memory_order_relaxed);
     if (v->rd.mode == READER_FIXED) {
-        v->rd.clock_hz = atomic_load_explicit(&e->reader_clock, memory_order_relaxed);
-        double period = (double)ENGINE_RATE / v->rd.clock_hz, at = (double)(e->now + v->delay);
+        double period = (double)ENGINE_RATE / atomic_load_explicit(&e->reader_clock, memory_order_relaxed), at = (double)(e->now + v->delay);
         v->rd.next = ceil(at / period) * period - at;
     }
     // Dcy Md End holds the level and starts the decay so that it finishes with the sample.
@@ -835,7 +834,7 @@ static const struct machine_bank *bank_for(struct engine *e, int rate) {
         if (banks[i].used < old->used) old = &banks[i];
     }
     if (b) {
-        b->used = ++e->mach.bank_clock;
+        b->used = ++e->mach.bank_clock, b->block = e->now + 1;
         return b;
     }
     double per = (double)rate / e->mach.m.clock_hz, scale = per > 1 ? 1 / per : 1;
@@ -843,9 +842,10 @@ static const struct machine_bank *bank_for(struct engine *e, int rate) {
     int reach = (int)ceil((analog ? MACHINE_ANALOG_LEN : MACHINE_CROSSINGS) / scale);
     int taps = analog ? reach : 2 * reach;
     if (taps > ENGINE_BANK_TAPS) return 0; // a sound far above the machine's rate: the plain way
+    if (old->block == e->now + 1) return 0; // every one is in use in this block: the plain way, not a bank made over and over
     b = old;
     b->rate = rate, b->clock_hz = e->mach.m.clock_hz, b->in_filter = e->mach.m.in_filter, b->taps = taps, b->before = reach - 1;
-    b->used = ++e->mach.bank_clock;
+    b->used = ++e->mach.bank_clock, b->block = e->now + 1;
     const float *tab = analog ? machine_analog : machine_clean;
     long len = (long)(analog ? MACHINE_ANALOG_LEN : MACHINE_CROSSINGS) * MACHINE_PER;
     for (int p = 0; p <= ENGINE_BANK_PHASES; p++) {
@@ -859,7 +859,6 @@ static const struct machine_bank *bank_for(struct engine *e, int rate) {
     return b;
 }
 
-// Sample k of the sound as the machine holds it (reader.h).
 // The weights for a sound at `rate` on the machine as it is, or NULL when there is nothing to
 // filter (or they cannot be had): once for a block of a voice.
 static const struct machine_bank *machine_bank_of(struct engine *e, int rate) {
@@ -867,6 +866,7 @@ static const struct machine_bank *machine_bank_of(struct engine *e, int rate) {
     return rate == m->clock_hz || m->in_filter == MACHINE_IN_OFF ? 0 : bank_for(e, rate);
 }
 
+// Sample k of the sound as the machine holds it (reader.h's machine_fetch, the fast way where it can be).
 static void machine_sample(const struct machine *m, const struct machine_bank *b, const struct sample *s, long k, float *l, float *r) {
     int ch = s->channels;
     double t = (double)k * s->rate / m->clock_hz;
@@ -885,19 +885,22 @@ static void machine_sample(const struct machine *m, const struct machine_bank *b
     *r = ch == 2 ? machine_word(m, fr, k, 1, s->frames) : *l;
 }
 
+static void machine_now(struct engine *e);
+
 void engine_test_machine_sample(struct engine *e, const struct sample *s, long k, float *l, float *r) {
+    machine_now(e);
     machine_sample(&e->mach.m, machine_bank_of(e, s->rate), s, k, l, r);
 }
 
 // The FIXED machine for the block about to be rendered: what it is now, and its output filter's
 // two sections (four poles, Butterworth, 3 dB down at 0.45 of its clock).
 static void machine_now(struct engine *e) {
-    e->mach.m.clock_hz = atomic_load_explicit(&e->reader_clock, memory_order_relaxed);
-    e->mach.m.bits = atomic_load_explicit(&e->reader_bits, memory_order_relaxed);
-    e->mach.m.in_filter = atomic_load_explicit(&e->machine_in, memory_order_relaxed);
+    struct machine m = {atomic_load_explicit(&e->reader_clock, memory_order_relaxed), atomic_load_explicit(&e->reader_bits, memory_order_relaxed),
+                        atomic_load_explicit(&e->machine_in, memory_order_relaxed), atomic_load_explicit(&e->machine_compand, memory_order_relaxed), 0};
     int noise_db = atomic_load_explicit(&e->machine_noise, memory_order_relaxed);
-    e->mach.m.noise = noise_db ? powf(10.0f, (float)-noise_db / 20.0f) : 0;
-    e->mach.m.compand = atomic_load_explicit(&e->machine_compand, memory_order_relaxed);
+    m.noise = noise_db ? powf(10.0f, (float)-noise_db / 20.0f) : 0;
+    if (memcmp(&m, &e->mach.m, sizeof m) != 0) e->mach.gen++; // another machine: samples a note remembers are not its
+    e->mach.m = m;
     double fc = 0.45 * e->mach.m.clock_hz;
     e->mach.out = atomic_load_explicit(&e->machine_out, memory_order_relaxed) && fc < 0.45 * ENGINE_RATE;
     double k = tan(PI * fc / ENGINE_RATE);
@@ -1036,9 +1039,9 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                     if (rd->mode == READER_FIXED) { // the machine's sample there (4.12 steps are well over the 1e-4)
                         float ml, mr;
                         long mk = (long)(v->pos / mper + 1e-4);
-                        if (rd->memo_k != mk + 1) { // pitched down the same one is asked for again and again
+                        if (rd->memo_k != mk + 1 || rd->memo_gen != e->mach.gen) { // pitched down the same one is asked for again and again
                             machine_sample(&e->mach.m, mbank, s, mk, &rd->memo[0], &rd->memo[1]);
-                            rd->memo_k = mk + 1;
+                            rd->memo_k = mk + 1, rd->memo_gen = e->mach.gen;
                         }
                         ml = rd->memo[0], mr = rd->memo[1];
                         reader_edge(rd, -rd->next, ml, mr, ch == 2);

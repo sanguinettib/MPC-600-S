@@ -30,13 +30,13 @@ enum { READER_NATIVE, READER_VARIABLE, READER_FIXED, READER_MODES };
 
 struct reader {
     int mode;      // READER_*, taken when the note starts
-    int clock_hz;  // FIXED: the clock
     int head;
     int ended;     // the sound is over: output samples still to come (the last step's tail)
     double next;   // output samples until the next edge (0 or less: due)
     float held[2]; // what the DAC holds now
     long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), and its value
     float memo[2];
+    unsigned memo_gen; // the machine it was worked out for (the engine counts its changes)
     float ring[2][READER_TAPS * 2]; // each step's part still to come, by output sample, from head on
 };
 
