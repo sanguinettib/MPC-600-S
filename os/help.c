@@ -552,7 +552,9 @@ static const struct {
      "it, made by itself a moment after the machine is set or a sound comes in (the original "
      "is kept, so the machine can change), and takes are kept whole whatever the record page's "
      "Rate and Bits. Pitched up it drops samples and aliases, pitched down it repeats them. "
-     "Clocked notes come out a third of a millisecond late. The metronome is not changed."},
+     "Clocked notes come out a third of a millisecond late. The metronome is not changed.\f"
+     "Page 5. Backlight: the light behind the display, 1 (dim) to 6 (full, to start). Kept with "
+     "the settings; the stock system gets its own brightness back when the MPC 600 S ends."},
     {OS_DISK, -1, "Save/Load",
      "SAVE, LOAD or EXPORT. Types: project (everything), program, sample, settings, autoload "
      "(loaded at power-on), FX chain (the input chain), arp pattern (a USER step pattern), "

@@ -130,5 +130,10 @@ int panel_pad_threshold(void);
 void panel_pad_timing(unsigned *hits, unsigned *over10, unsigned *max_ms);
 int panel_take_note(char *out, size_t n);
 int panel_parse(const unsigned char *b, int n, unsigned char out[][3], int max); // bytes to messages (tests) // a KNOB FX press and the raw bytes before it, once, for the log
+// The display's backlight: 1 (dimmest) to PANEL_BACKLIGHT_LEVELS (full). Nothing happens where
+// there is no backlight to set. It is put back as found when panel_run ends.
+#define PANEL_BACKLIGHT_LEVELS 6
+void panel_set_backlight(int level);
+int panel_backlight_step(int level, int max); // the kernel's step for a level, of max steps (tests)
 // The lightest pad hit that counts (velocity 1..60; default 30).
 void panel_set_pad_threshold(int velocity);

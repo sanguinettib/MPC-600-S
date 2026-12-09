@@ -705,6 +705,71 @@ static void lights_off(void) {
     lights_power(0);
 }
 
+// ---- The backlight ----
+//
+// The kernel's backlight device (a PWM, in a few steps: /sys/class/backlight/NAME/brightness,
+// 0 to max_brightness). Level 1..PANEL_BACKLIGHT_LEVELS is spread over its steps from 1 up, so
+// the display never goes fully dark from here.
+#include <dirent.h>
+static struct {
+    char dir[96];
+    int found, max, original, wanted; // found: 0 not looked for yet, 1 there, -1 none
+} backlight;
+
+static int backlight_read(const char *file) {
+    char path[160];
+    snprintf(path, sizeof path, "%s/%s", backlight.dir, file);
+    FILE *f = fopen(path, "r");
+    int v = -1;
+    if (f) {
+        if (fscanf(f, "%d", &v) != 1) v = -1;
+        fclose(f);
+    }
+    return v;
+}
+
+static void backlight_write(int value) {
+    char path[160];
+    snprintf(path, sizeof path, "%s/brightness", backlight.dir);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "%d\n", value);
+    fclose(f);
+}
+
+static int backlight_find(void) {
+    if (backlight.found) return backlight.found > 0;
+    backlight.found = -1;
+    DIR *d = opendir("/sys/class/backlight");
+    if (!d) return 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && backlight.found < 0) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(backlight.dir, sizeof backlight.dir, "/sys/class/backlight/%.60s", e->d_name);
+        backlight.max = backlight_read("max_brightness");
+        backlight.original = backlight_read("brightness");
+        if (backlight.max >= 1 && backlight.original >= 0) backlight.found = 1;
+    }
+    closedir(d);
+    return backlight.found > 0;
+}
+
+int panel_backlight_step(int level, int max) {
+    level = level < 1 ? 1 : level > PANEL_BACKLIGHT_LEVELS ? PANEL_BACKLIGHT_LEVELS : level;
+    if (max <= 1) return 1;
+    // level 1 is step 1, the top level the top step, the others evenly between
+    return 1 + ((level - 1) * (max - 1) + (PANEL_BACKLIGHT_LEVELS - 1) / 2) / (PANEL_BACKLIGHT_LEVELS - 1);
+}
+
+void panel_set_backlight(int level) {
+    backlight.wanted = level;
+    if (backlight_find()) backlight_write(panel_backlight_step(level, backlight.max));
+}
+
+static void backlight_restore(void) {
+    if (backlight.found > 0 && backlight.wanted) backlight_write(backlight.original);
+}
+
 // ---- The frame loop ----
 
 static struct input_dev *running_dev;
@@ -899,6 +964,7 @@ int panel_run(ui_frame frame, void *state) {
     lights_off();
     // The stock app's hello: the panel answers with where K1-K3, the main volume and the slider
     // sit (CC 16-20, then CC 100 0), so the volume starts where its knob is (see the capture notes).
+    if (backlight.wanted) panel_set_backlight(backlight.wanted); // opening the display may have set it full
     static const unsigned char hello[8] = {0xF0, 0x47, 0x7F, 0x5C, 0x42, 0x00, 0x00, 0xF7};
     port_send(hello, 8);
     input_begin(&in, &dev);
@@ -958,6 +1024,7 @@ int panel_run(ui_frame frame, void *state) {
     running_dev = 0;
     close(port.fd);
     port.fd = -1;
+    backlight_restore(); // as found, for the stock app
     display_close();
     return 0;
 }

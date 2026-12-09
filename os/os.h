@@ -506,6 +506,8 @@ struct os {
     void (*set_led_style)(int style);
     int reader_bits;          // the FIXED machine's word length, READER_BITS_MIN..16
     int reader, reader_clock; // Additional Settings 4: how sounds are read (READER_*), and the FIXED clock in Hz
+    int backlight;                  // Additional Settings 5: the display's light, 1..PANEL_BACKLIGHT_LEVELS
+    void (*set_backlight)(int level); // tells the panel, or NULL
     const struct usbmode_hooks *usbmode; // USB DATA MODE, or NULL where there is none
     int usbm_op, usbm_ask, usbm_watch;   // the step last started; the "Exit anyway?" question; left while starting
 };
