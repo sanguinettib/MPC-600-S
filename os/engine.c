@@ -98,7 +98,8 @@ void engine_set_reader(struct engine *e, int mode, int clock_hz, int bits) {
     if (mode >= 0 && mode < READER_MODES) atomic_store_explicit(&e->reader, mode, memory_order_relaxed);
 }
 
-void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand) {
+void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand, int hiss_db) {
+    if (hiss_db == 0 || (hiss_db >= MACHINE_NOISE_MIN && hiss_db <= MACHINE_NOISE_MAX)) atomic_store_explicit(&e->machine_hiss, hiss_db, memory_order_relaxed);
     if (in_filter >= 0 && in_filter < MACHINE_INS) atomic_store_explicit(&e->machine_in, in_filter, memory_order_relaxed);
     if (noise_db == 0 || (noise_db >= MACHINE_NOISE_MIN && noise_db <= MACHINE_NOISE_MAX)) atomic_store_explicit(&e->machine_noise, noise_db, memory_order_relaxed);
     atomic_store_explicit(&e->machine_out, out_filter != 0, memory_order_relaxed);
@@ -107,7 +108,8 @@ void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_f
 
 void engine_copy_reader(struct engine *to, const struct engine *from) {
     engine_set_reader(to, atomic_load(&from->reader), atomic_load(&from->reader_clock), atomic_load(&from->reader_bits));
-    engine_set_machine(to, atomic_load(&from->machine_in), atomic_load(&from->machine_noise), atomic_load(&from->machine_out), atomic_load(&from->machine_compand));
+    engine_set_machine(to, atomic_load(&from->machine_in), atomic_load(&from->machine_noise), atomic_load(&from->machine_out), atomic_load(&from->machine_compand),
+                       atomic_load(&from->machine_hiss));
 }
 
 void engine_set_click(struct engine *e, int accent, const struct sample *s) {
@@ -901,12 +903,44 @@ static void machine_now(struct engine *e) {
     e->mach.m = m;
     double fc = 0.45 * e->mach.m.clock_hz;
     e->mach.out = atomic_load_explicit(&e->machine_out, memory_order_relaxed) && fc < 0.45 * ENGINE_RATE;
+    // The outputs' noise: there whatever plays, at the level set whether the filter is in or not
+    // (the filter takes the top of it off, so what is left is raised to the level).
+    int hiss_db = atomic_load_explicit(&e->machine_hiss, memory_order_relaxed);
+    int fixed = atomic_load_explicit(&e->reader, memory_order_relaxed) == READER_FIXED;
+    e->mach.hiss = fixed && hiss_db ? powf(10.0f, (float)-hiss_db / 20.0f) * (e->mach.out ? (float)sqrt(0.5 * ENGINE_RATE / (1.03 * fc)) : 1) : 0;
     double k = tan(PI * fc / ENGINE_RATE);
     for (int s = 0; e->mach.out && s < 2; s++) {
         double q = 1 / (2 * cos(PI * (2 * s + 1) / 8)), norm = 1 / (1 + k / q + k * k);
         e->mach.c[s][0] = (float)(k * k * norm), e->mach.c[s][1] = 2 * e->mach.c[s][0], e->mach.c[s][2] = e->mach.c[s][0];
         e->mach.c[s][3] = (float)(2 * (k * k - 1) * norm), e->mach.c[s][4] = (float)((1 - k / q + k * k) * norm);
     }
+}
+
+// The noise of the machine's outputs, on the mix: what its DAC, output filters and amplifiers
+// add after the sound has left memory. It is the same whatever plays and however hard, and it
+// is there when nothing does; each side has its own. It is made ahead of the output filter, so
+// with the filter in it is the duller hiss of a filtered output.
+static void machine_hiss(struct engine *e, float *out, int frames) {
+    if (e->mach.hiss <= 0) return;
+    unsigned x = e->mach.hiss_rng ? e->mach.hiss_rng : 0x9e3779b9u;
+    float g = e->mach.hiss * 1.7320508f / 2147483648.0f * 0.5f; // four numbers added: near enough Gaussian, of this level
+    for (int n = 0; n < frames * 2; n++) {
+        float v = 0;
+        for (int i = 0; i < 4; i++) {
+            x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+            v += (float)(int)x;
+        }
+        v *= g;
+        for (int s = 0; e->mach.out && s < 2; s++) {
+            const float *c = e->mach.c[s];
+            float *z = e->mach.hiss_z[n & 1][s], y = c[0] * v + z[0];
+            z[0] = c[1] * v - c[3] * y + z[1];
+            z[1] = c[2] * v - c[4] * y;
+            v = y;
+        }
+        out[n] += v;
+    }
+    e->mach.hiss_rng = x;
 }
 
 // The voice's position kept inside its sound: past the end (or, reversed, before the start) a
@@ -1351,6 +1385,7 @@ void engine_render(struct engine *e, float *out, int frames) {
         if (by_track && !keep)
             for (int n = 0; n < frames * 2; n++) out[n] -= e->fxbus[ENGINE_SENDS][n]; // out of the mix, as its track is
     }
+    machine_hiss(e, out, frames);
     guard(out, frames * 2); // nothing out of range reaches the input, master or outputs
     struct timespec t_end;
     clock_gettime(CLOCK_MONOTONIC, &t_end);

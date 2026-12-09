@@ -183,7 +183,7 @@ static double reader_block_us(int mode, int clock, int in_filter, int semi) {
     static struct engine w;
     engine_init(&w);
     engine_set_reader(&w, mode, clock, 12);
-    engine_set_machine(&w, in_filter, 0, 1, 0);
+    engine_set_machine(&w, in_filter, 0, 1, 0, 0);
     struct sample *snd = sample_new(44100 * 4, 2, 44100);
     for (int i = 0; i < snd->frames * 2; i++) snd->data[i] = (float)((i * 7919) % 2000 - 1000) / 4000.0f;
     struct pad_params p = params(snd->frames);
@@ -9808,7 +9808,8 @@ static void test_prefs(const char *shot_dir) {
     struct ui u = {.px = px, .now_ms = 1000, .track_led = -1};
     struct input idle = blank();
     os_frame(&u, &idle, &os);
-    CHECK(u.nled == 16 && u.led[0].r == 127 && u.led[0].b == 127);
+    CHECK(u.nled == 16 && u.led[1].r == 127 && u.led[1].b == 127);
+    CHECK(os.pads_sel == 0 && u.led[0].r == 127 && u.led[0].g == 60 && u.led[0].b == 0); // the selected pad: amber among white ones
     load_pad(0);
     in = blank();
     in.pad_hit[0] = 127, in.pad_down[0] = 1; // pressed hard: dimmer
@@ -10000,7 +10001,7 @@ static void test_prefs(const char *shot_dir) {
         prefs_load_line(&os, line);
         CHECK(os.machine_in == MACHINE_IN_OFF && os.machine_noise == 60 && os.machine_out == 0 && os.machine_compand == 1);
         os.machine_in = MACHINE_IN_ANALOG, os.machine_noise = 76, os.machine_out = 1, os.machine_compand = 0;
-        for (int i = 0; i < 7; i++) *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
+        for (int i = 0; i < 9; i++) *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
         os.reader = READER_VARIABLE;
         prefs_load_line(&os, line);
         CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
@@ -10045,6 +10046,57 @@ static void test_prefs(const char *shot_dir) {
     CHECK(panel_backlight_step(1, 6) == 1 && panel_backlight_step(6, 6) == 6 && panel_backlight_step(3, 6) == 3);
     CHECK(panel_backlight_step(1, 255) == 1 && panel_backlight_step(6, 255) == 255 && panel_backlight_step(0, 6) == 1 &&
           panel_backlight_step(9, 6) == 6 && panel_backlight_step(4, 1) == 1);
+    { // Pad Bright: 6 (full) to start, down to 1; the pads' light follows, and it is kept with the settings
+        int was = os.pad_lights, bank = os.bank, sel = os.selected;
+        os.pad_lights = PAD_LIGHT_WHITE, os.bank = 0, os.selected = 0;
+        memset(os.pad_level, 0, sizeof os.pad_level);
+        os.cursor_prefs = 33;
+        CHECK(os.pad_bright == PAD_BRIGHT_LEVELS);
+        in = blank(), in.encoder = -2;
+        frame(&in);
+        CHECK(os.pad_bright == PAD_BRIGHT_LEVELS - 2);
+        struct ui ub = {.px = px, .now_ms = 1000, .track_led = -1};
+        struct input none = blank();
+        os_frame(&ub, &none, &os);
+        CHECK(ub.led[1].r == 64 && ub.led[1].g == 64); // half
+        CHECK(ub.led[0].r == 64 && ub.led[0].g == 30 && ub.led[0].b == 0); // the selected pad, in its own colour
+        in = blank(), in.encoder = -100;
+        frame(&in);
+        CHECK(os.pad_bright == 1);
+        ub = (struct ui){.px = px, .now_ms = 1000, .track_led = -1};
+        os_frame(&ub, &none, &os);
+        CHECK(ub.led[1].r == 15 && ub.led[0].r == 64); // dim; the selected one never under half
+        os.bank = 1; // the selected pad is in another bank: none of these is it
+        ub = (struct ui){.px = px, .now_ms = 1000, .track_led = -1};
+        os_frame(&ub, &none, &os);
+        CHECK(os.pads_sel == -1 && ub.led[0].r == 15 && ub.led[0].b == 15);
+        os.bank = 0;
+        char l2[256];
+        os.machine_hiss = 70;
+        prefs_save_line(&os, l2, sizeof l2);
+        os.pad_bright = 4, os.machine_hiss = 0;
+        prefs_load_line(&os, l2);
+        CHECK(os.pad_bright == 1 && os.machine_hiss == 70);
+        // Out Noise: OFF, then -96 dB up; a machine with one field set by hand is CUSTOM
+        os.reader = READER_FIXED, os.cursor_prefs = 24;
+        in = blank(), in.encoder = -100;
+        frame(&in), frame(&in); // the first
+        in.encoder = 2;
+        frame(&in); // MPC 12-BIT
+        CHECK(os.machine_hiss == 84 && os.reader_clock == 40000);
+        os.cursor_prefs = 32;
+        in = blank(), in.encoder = -100;
+        frame(&in);
+        CHECK(os.machine_hiss == 0 && atomic_load(&e.machine_hiss) == 0);
+        in.encoder = 1;
+        frame(&in);
+        CHECK(os.machine_hiss == 96);
+        if (shot_dir) write_shot(shot_dir, "prefs_reader_noise");
+        os.machine_hiss = 84, os.reader = READER_NATIVE, os.pad_bright = PAD_BRIGHT_LEVELS, os.pad_lights = was, os.bank = bank, os.selected = sel;
+        prefs_apply(&os);
+        os.cursor_prefs = 0;
+        { struct input idle2 = blank(); frame(&idle2); }
+    }
     os.cursor_prefs = 31; // Lit Pads, ALL to start
     CHECK(os.lit_pads == LIT_PADS_ALL);
     {
@@ -11583,7 +11635,7 @@ static void test_reader(void) {
         for (int f = 0; f < MACHINE_INS; f++) {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_machine(&e, f, 0, 0, 0);
+            engine_set_machine(&e, f, 0, 0, 0, 0);
             engine_note_on(&e, 0, 127, s, &p);
             free(render_long(2048));
             float *o = render_long(N);
@@ -11598,7 +11650,7 @@ static void test_reader(void) {
             struct sample *lo = sine_rate(10000, 26040, 26040 * 2);
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 40000, 16);
-            engine_set_machine(&e, f, 0, 0, 0);
+            engine_set_machine(&e, f, 0, 0, 0, 0);
             struct pad_params q = params(lo->frames);
             engine_note_on(&e, 0, 127, lo, &q);
             free(render_long(2048));
@@ -11614,7 +11666,7 @@ static void test_reader(void) {
             struct sample *bd = sine_rate(55, 44100, 44100 * 2);
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 40000, 16);
-            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, 1, 0);
+            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, 1, 0, 0);
             struct pad_params q = params(bd->frames);
             engine_note_on(&e, 0, 127, bd, &q);
             free(render_long(4096));
@@ -11634,7 +11686,7 @@ static void test_reader(void) {
         for (int f = 0; f < 2; f++) {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 26040, 16);
-            engine_set_machine(&e, f, 0, 0, 0);
+            engine_set_machine(&e, f, 0, 0, 0, 0);
             struct pad_params q = params(3000);
             engine_note_on(&e, 0, 127, st, &q);
             render(1); // the machine is set for the block
@@ -11647,11 +11699,46 @@ static void test_reader(void) {
             }
         }
         CHECK(worst < 4e-4f); // (full-scale jumps from frame to frame: 74 dB under them)
+        // Out Noise: the machine's outputs hiss with nothing playing, at the level set whether the
+        // Out Filter is in or not, each side its own; and only with Reader FIXED.
+        for (int filt = 0; filt < 2; filt++) {
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 26040, 12);
+            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, filt, 0, 60);
+            render(128);
+            double sl = 0, sr = 0, slr = 0, hi = 0;
+            float *o = malloc(N * sizeof *o);
+            for (int done = 0; done < N; done += 128) {
+                render(128);
+                for (int i = 0; i < 128; i++) {
+                    o[done + i] = block[i * 2];
+                    sl += block[i * 2] * block[i * 2], sr += block[i * 2 + 1] * block[i * 2 + 1], slr += block[i * 2] * block[i * 2 + 1];
+                }
+            }
+            for (double hz = 18000; hz < 21000; hz += 100) hi += level_at(o, N, hz);
+            for (double hz = 2000; hz < 5000; hz += 100) hi -= level_at(o, N, hz) * (filt ? 0.1 : 0.5);
+            double rl = 20 * log10(sqrt(sl / N)), rr = 20 * log10(sqrt(sr / N));
+            CHECK(fabs(rl + 60) < 1.5 && fabs(rr + 60) < 1.5);   // -60 dB, either way
+            CHECK(fabs(slr) / sqrt(sl * sr) < 0.05);             // the two sides are not one noise
+            CHECK(filt ? hi < 0 : hi > 0);                       // the filter takes its top off (26 kHz: 11.7 kHz)
+            free(o);
+            engine_set_reader(&e, READER_VARIABLE, 26040, 12);
+            render(128), render(128);
+            float peak = 0;
+            for (int i = 0; i < 256; i++) peak = fmaxf(peak, fabsf(block[i]));
+            CHECK(peak == 0); // not FIXED: none
+            engine_set_reader(&e, READER_FIXED, 26040, 12);
+            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, filt, 0, 0);
+            render(128), render(128);
+            for (int i = 0; i < 256; i++) peak = fmaxf(peak, fabsf(block[i]));
+            CHECK(peak == 0); // OFF: none
+            engine_init(&e);
+        }
         // The machine changes while a note sounds: the note goes on, on the new machine. At 8 bits
         // every sample the machine holds is on one of 256 steps; at 16 they are not.
         engine_init(&e);
         engine_set_reader(&e, READER_FIXED, 24000, 8);
-        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0);
+        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0);
         engine_note_on(&e, 0, 127, s, &p);
         render(128);
         int on_steps = 1, fine = 0;
@@ -11673,7 +11760,7 @@ static void test_reader(void) {
         {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0);
             struct sample *dc = sample_new(2000, 1, 24000);
             for (int i = 0; i < 2000; i++) dc->data[i] = 0.3f; // not on a 4-bit... an 8-bit step
             struct pad_params q = params(2000);
@@ -11693,7 +11780,7 @@ static void test_reader(void) {
             static struct engine other;
             engine_init(&other);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_machine(&e, MACHINE_IN_OFF, 70, 1, 1);
+            engine_set_machine(&e, MACHINE_IN_OFF, 70, 1, 1, 0);
             engine_copy_reader(&other, &e);
             CHECK(atomic_load(&other.reader) == READER_FIXED && atomic_load(&other.reader_clock) == 24000 && atomic_load(&other.reader_bits) == 16 &&
                   atomic_load(&other.machine_in) == MACHINE_IN_OFF && atomic_load(&other.machine_noise) == 70 && atomic_load(&other.machine_out) == 1 &&
@@ -11763,7 +11850,7 @@ static void test_reader(void) {
         for (int on = 0; on < 2; on++) {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 16000, 16);
-            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, on, 0);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, on, 0, 0);
             p.pan = 0;
             engine_note_on(&e, 0, 127, s, &p);
             free(render_long(2048));
@@ -11778,7 +11865,7 @@ static void test_reader(void) {
             struct sample *tn = sine_rate(5000, 24000, 24000 * 3);
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 1, 0);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 1, 0, 0);
             struct pad_params q = params(tn->frames);
             q.semi = -3;
             engine_note_on(&e, 0, 127, tn, &q);
@@ -11797,7 +11884,7 @@ static void test_reader(void) {
         // and the output repeats exactly every 1000 or 1002 frames (the clock's edge every other frame).
         engine_init(&e);
         engine_set_reader(&e, READER_FIXED, 22050, 16);
-        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0);
+        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0);
         struct pad_params lp = params(3000);
         lp.loop_on = 1, lp.loop = 1999, lp.gate = 1;
         engine_note_on(&e, 0, 127, st, &lp);

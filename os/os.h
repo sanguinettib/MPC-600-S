@@ -477,6 +477,9 @@ struct os {
     int rate_edit;                // SET's number being changed with the wheel (pushed in)
     int pad_level[16];            // how hard each pad is pressed now (0 up), for the pad lights
     int pads_lit;
+    int pad_bright; // Pad Bright: how bright the pads light, 1 to PAD_BRIGHT_LEVELS (full)
+    int pads_sel;   // the pad of the bank shown that is the selected one, where pads are sounds; -1 none
+#define PAD_BRIGHT_LEVELS 6
     int lit_pads;      // Additional Settings 5: LIT_PADS_*
     unsigned pads_have; // a bit a pad of the bank shown: lit by Pad Lights (all, or those with a sound)
     // Save/Load (Shift + Pad 16).
@@ -509,6 +512,7 @@ struct os {
     void (*set_led_style)(int style);
     int reader_bits;          // the FIXED machine's word length, READER_BITS_MIN..16
     int machine_compand;      // 8 bits on the mu-law curve (Bits reads 8 COMP)
+    int machine_hiss; // the noise of its outputs: dB below full scale, 0 none
     int machine_in, machine_noise, machine_out; // its input filter (MACHINE_IN_*), noise (dB below full scale, 0 none) and output filter (0, 1)
     int reader, reader_clock; // Additional Settings 4: how sounds are read (READER_*), and the FIXED clock in Hz
     int backlight;                  // Additional Settings 5: the display's light, 1..PANEL_BACKLIGHT_LEVELS

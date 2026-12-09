@@ -428,9 +428,9 @@ void os_init(struct os *s, struct engine *e) {
     s->auto_root = 1;
     s->button_lights = BUTTON_RED, s->pad_lights = PAD_LIGHT_OFF, s->screen_scheme = SCREEN_MPC3000;
     s->pads_lit = 1; // whatever the stock app left lit goes dark on the first frame
-    s->reader = READER_NATIVE, s->reader_clock = 40000, s->reader_bits = 12, s->machine_in = MACHINE_IN_ANALOG, s->machine_noise = 76, s->machine_out = 1;
+    s->reader = READER_NATIVE, s->reader_clock = 40000, s->reader_bits = 12, s->machine_in = MACHINE_IN_ANALOG, s->machine_noise = 76, s->machine_out = 1, s->machine_hiss = 84;
     s->backlight = PANEL_BACKLIGHT_LEVELS;
-    s->pads_have = 0xffff;
+    s->pads_have = 0xffff, s->pads_sel = -1, s->pad_bright = PAD_BRIGHT_LEVELS;
     s->start_bpm10 = 1200, s->start_bars = 2, s->start_tc = TC_16, s->start_swing = 50;
     s->inst_gain = 12, s->inst_bright = 50, s->pad_threshold = 30, s->usb_out = 0, s->outs_daw = 1;
     s->usb_outs = 0, s->outs_by_track = 1, s->outs_keep = 1; // by track, to start
@@ -2414,6 +2414,7 @@ static int bank_of_tracks(const struct os *s) {
 
 // Lit Pads WITH SOUND: the pads of the bank shown that have a sound. Every pad counts where a
 // pad is not its own sound.
+// (Also says which of them is the selected pad: s->pads_sel.)
 static unsigned pads_with_sound(struct os *s) {
     int type, channel;
     active_track(s, &type, &channel);
@@ -2422,7 +2423,9 @@ static unsigned pads_with_sound(struct os *s) {
     // play the program's sounds whatever the track; an S600 program's pads are notes of one sound.
     int tracks = bank_of_tracks(s) || s->screen == OS_SENDS || s->screen == OS_INSERT || (s->screen == OS_OUTS && s->outs_by_track);
     int midi = type == TRACK_MIDI && s->screen != OS_SAMPLE && s->screen != OS_LOOP && s->screen != OS_S600;
-    if (s->lit_pads != LIT_PADS_SOUND || tracks || midi || s->levels_on || os_plays_s600(s)) return 0xffff;
+    int sounds = !(tracks || midi || s->levels_on || os_plays_s600(s)); // each pad is its own sound
+    s->pads_sel = sounds && s->selected >= 0 && s->selected / 16 == s->bank ? s->selected % 16 : -1;
+    if (s->lit_pads != LIT_PADS_SOUND || !sounds) return 0xffff;
     unsigned have = 0;
     for (int i = 0; i < 16; i++) {
         int slot = s->bank * 16 + i;

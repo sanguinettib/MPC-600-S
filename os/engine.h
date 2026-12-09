@@ -225,6 +225,9 @@ struct engine {
         struct machine m;
         int out;
         float c[2][5];
+        float hiss;         // its outputs' own noise on the mix: the level (0 none),
+        unsigned hiss_rng;  // where its numbers are,
+        float hiss_z[2][2][2]; // and the output filter's state for it, each side
         struct machine_bank {
             int rate, clock_hz, taps, before; // before: frames ahead of floor(t) the first weight is for
             const float *tab;                 // the filter's table it was made from
@@ -236,6 +239,7 @@ struct engine {
         unsigned gen; // counts the machine's changes
     } mach;
     atomic_int machine_compand; // 8 bits on the mu-law curve, whatever reader_bits says
+    atomic_int machine_hiss; // the noise of its outputs: dB below full scale, 0 none
     atomic_int machine_in, machine_noise, machine_out; // the FIXED machine's input filter (MACHINE_IN_*), noise (dB below full scale, 0 none), output filter
     long long now; // audio thread: frames rendered so far (the shared fixed clock's time)
     atomic_int bend; // the bend wheel, -8192..8191, for S600 voices
@@ -311,7 +315,7 @@ void engine_set_reader(struct engine *e, int mode, int clock_hz, int bits);
 // The machine's character: its input filter (MACHINE_IN_*); the noise of its input stage, in dB
 // below full scale RMS (MACHINE_NOISE_MIN..MACHINE_NOISE_MAX, 0 none); its output filter after
 // the hold (0, 1); and compand: 8 bits on the mu-law curve in place of reader_bits even steps.
-void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand);
+void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand, int hiss_db);
 // Another engine's reader and machine, for rendering as it would (a bounce).
 void engine_copy_reader(struct engine *to, const struct engine *from);
 void engine_test_machine_sample(struct engine *e, const struct sample *s, long k, float *l, float *r); // tests: sample k as the last block's machine holds it
