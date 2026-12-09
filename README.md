@@ -4,6 +4,41 @@ Sampler and sequencer OS for the **Akai MPC Sample**, based on the design of the
 
 <p align="center"><img src="docs/img/tour.gif" alt="A tour of the MPC 600 S screens" width="480"></p>
 
+## This fork
+
+This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. The Download section further down points to the original releases, which do not include them: build this fork from source (see Building).
+
+Tested only on an MPC Sample with stock firmware 1.3.
+
+### Sound Reader
+
+A setting for how every sound is played (Additional Settings, page 3):
+
+- **NATIVE**: as in the original.
+- **VARIABLE**: each sound is played as a DAC clocked at the sound's own rate times its pitch would play it. Pitched up it does not alias; pitched down the DAC's images become audible.
+- **FIXED**: every sound is played as one old sampler would play it. The machine has a clock rate, a bit depth (8 to 16 bits, or 8 bits companded), an input filter, input noise, an output filter and output noise. Four presets set all of these at once: EARLY 8-BIT, SP 12-BIT, MPC 12-BIT and LATE 16-BIT.
+
+With FIXED, sounds on the card are never changed. What the machine would have stored is computed while a note plays, so the machine can be changed at any time, and previews, new recordings and Resample all go through it.
+
+Limits:
+
+- The presets' noise levels and filters are estimates for each kind of machine, not measurements of real units.
+- FIXED costs several times the processing of NATIVE per voice. This has been measured on a computer only, not on the device.
+- The machine is one global setting, not saved per project.
+
+The design is described in [docs/audio-architecture.md](docs/audio-architecture.md), section 1A.
+
+### Display and pads
+
+- **Backlight**: display brightness, 1 to 6.
+- **Pad Bright**: pad light brightness, 1 to 6.
+- **Lit Pads**: ALL lights every pad; WITH SOUND lights only the pads of the current bank that have a sound.
+- **Selected pad**: on pages where each pad is a sound, the selected pad is lit in a different colour.
+
+### Settings pages
+
+Additional Settings is regrouped into five pages by subject: Lights and Controls, Sequencer, Sound Reader, Recording, USB. With Reader FIXED, the recording pages show MACHINE for Sample Rate, Bit Rate and Anti-Aliasing, because the machine sets them.
+
 ## Video manual
 
 <p align="center"><a href="https://youtu.be/MTibHXiCgGk"><img src="https://img.youtube.com/vi/MTibHXiCgGk/hqdefault.jpg" alt="MPC 600 S video manual on YouTube" width="480"></a></p>
