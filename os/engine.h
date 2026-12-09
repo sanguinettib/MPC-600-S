@@ -21,7 +21,6 @@
 #define ENGINE_VOICES 32
 #define ENGINE_RING 1024 // room to send a whole program's pads, both DRUM and S600, at once
 #define ENGINE_RETIRE_MAX 32
-#define ENGINE_KNOWN 4096 // sounds that can have machine copies
 #define ENGINE_SENDS 9    // Track FX: each track's sends to the nine effects
 #define ENGINE_TRACKS 100 // track numbers as events carry them: 1 + the track, 0 none
 #define ENGINE_OUTS 8     // USB individual outputs: eight mono channels, a stereo out using two
@@ -39,11 +38,6 @@ struct sample {
     int channels; // 1 or 2
     int rate;
     int refs; // pads using it, counted by the UI thread. It is freed when the last lets go.
-    // The FIXED reader's machine: the sound as that machine would hold it (filtered, at its clock's
-    // rate, cut to its bits), made from this one behind the scenes and freed with it. `bits`: of a
-    // machine copy, the bits it was cut to. machine_key: the machine this sound was last made for.
-    _Atomic(struct sample *) machine;
-    int bits, machine_key;
 };
 
 // Every field is an int32_t so the parameter table in app.c can address them alike.
@@ -173,7 +167,7 @@ struct voice {
     int fenv_falling;
     struct filter_state f[2]; // two so the four pole types can cascade
     struct reader rd; // the clocked reader's state (mode READER_NATIVE: unused)
-    const struct sample *ms; // FIXED: the sound's machine copy being played, or NULL (the sound itself)
+    float recon[2][2][2]; // FIXED: the machine's output filter, two sections, a channel each
     float lad_y[2][4], lad_x[2][4]; // S600 LPF: the ladder's four stages, outputs and last inputs, a channel each
 };
 
@@ -222,10 +216,8 @@ struct engine {
     } bus[ENGINE_BUSES];
     // How sounds are read (READER_*) and the FIXED reader's clock: each note takes them as it starts.
     atomic_int reader, reader_clock, reader_bits;
-    // UI thread: the sounds sent to the engine (they get machine copies), and when the machine last changed.
-    struct sample *known[ENGINE_KNOWN];
-    int nknown;
-    double machine_changed;
+    atomic_int machine_smooth; // its pitch: 0 STEPPED, 1 SMOOTH
+    atomic_int machine_in, machine_noise, machine_out; // the FIXED machine's input filter (MACHINE_IN_*), converter noise, output filter
     long long now; // audio thread: frames rendered so far (the shared fixed clock's time)
     atomic_int bend; // the bend wheel, -8192..8191, for S600 voices
     atomic_int mod;  // the mod wheel, 0..127
@@ -293,13 +285,17 @@ int engine_set_pad_layers(struct engine *e, int pad, const struct sample *s, con
                           const struct pad_params *p);
 // How notes from now on read their sounds: READER_NATIVE (the 4.12 hold on the engine's own
 // grid), or a clocked reader (reader.h). FIXED is a machine: one clock (clock_hz) and one word
-// length (bits, READER_BITS_MIN..16). Every sound sent to the engine gets a copy as that machine
-// would hold it, made by engine_reap a little after the machine last changed; until a sound's
-// copy is there it is read as it is. UI thread.
+// length (bits, READER_BITS_MIN..16); every sound is played as that machine would hold it, worked
+// out as it plays from the sound itself (reader.h), so notes sounding follow a change at once.
+// Any thread. A value out of range leaves that one as it is.
 void engine_set_reader(struct engine *e, int mode, int clock_hz, int bits);
-// Makes one machine copy that is wanted, at once or (wait) only once the machine has been left
-// alone a moment. 1 when it made one, 0 when there is nothing to do (or not yet). UI thread.
-int engine_machine_work(struct engine *e, int wait);
+// The machine's character: its input filter (MACHINE_IN_*), its converter's noise (0, 1), and
+// its output filter after the hold (0, 1).
+void engine_set_machine(struct engine *e, int in_filter, int noise, int out_filter);
+// How the machine pitches: 0 STEPPED (the sample at or before each tick's place: dropped and
+// repeated samples, as the fixed-clock drum machines), 1 SMOOTH (a line between two samples).
+void engine_set_machine_pitch(struct engine *e, int smooth);
+void engine_test_machine_sample(const struct sample *s, long k, float *l, float *r); // tests: sample k as the last block's machine holds it
 void engine_set_bend(struct engine *e, int value); // -8192..8191, any thread
 void engine_set_mod(struct engine *e, int value);  // 0..127
 int engine_update(struct engine *e, int pad, const struct pad_params *p);

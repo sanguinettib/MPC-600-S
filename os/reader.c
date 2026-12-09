@@ -27,7 +27,50 @@ static double kernel(double t) { // a sinc cut off at half the engine's rate, wi
     return (fabs(x) < 1e-9 ? 1 : sin(x) / x) * win;
 }
 
+float machine_clean[MACHINE_CROSSINGS * MACHINE_PER + 2];
+float machine_analog[MACHINE_ANALOG_LEN * MACHINE_PER + 2];
+
+// CLEAN: a Kaiser sinc, 80 dB, its transition ending at half the lower rate: flat to 0.79 of it.
+// ANALOG: eight poles, Butterworth, 3 dB down at 0.42 of the lower rate, as the anti-aliasing
+// filters ahead of the old converters were in kind: it rings after an attack, and is not steep:
+// 12 dB down at half the rate, 27 dB at 0.6 of it, so some of what is above folds back.
+#define CLEAN_BETA 7.86
+#define CLEAN_CUT 0.894
+#define ANALOG_FC 0.42
+
+static void build_machine(void) {
+    double i0b = bessel_i0(CLEAN_BETA);
+    for (int i = 0; i <= MACHINE_CROSSINGS * MACHINE_PER; i++) {
+        double t = (double)i / MACHINE_PER, w = t / MACHINE_CROSSINGS, x = M_PI * t * CLEAN_CUT;
+        double win = w >= 1 ? 0 : bessel_i0(CLEAN_BETA * sqrt(1 - w * w)) / i0b;
+        machine_clean[i] = (float)((x < 1e-9 ? 1 : sin(x) / x) * CLEAN_CUT * win);
+    }
+    // The analog filter's answer to an impulse, run finely enough (MACHINE_PER steps a period) to be the analog one.
+    enum { N = MACHINE_ANALOG_LEN * MACHINE_PER };
+    static double h[N + 1];
+    double c[4][5], z[4][2] = {{0}};
+    double k = tan(M_PI * ANALOG_FC / MACHINE_PER);
+    for (int s = 0; s < 4; s++) {
+        double q = 1 / (2 * cos(M_PI * (2 * s + 1) / 16)), norm = 1 / (1 + k / q + k * k);
+        c[s][0] = k * k * norm, c[s][1] = 2 * c[s][0], c[s][2] = c[s][0];
+        c[s][3] = 2 * (k * k - 1) * norm, c[s][4] = (1 - k / q + k * k) * norm;
+    }
+    double sum = 0;
+    for (int i = 0; i <= N; i++) {
+        double x = i == 0 ? 1 : 0;
+        for (int s = 0; s < 4; s++) {
+            double y = c[s][0] * x + z[s][0];
+            z[s][0] = c[s][1] * x - c[s][3] * y + z[s][1];
+            z[s][1] = c[s][2] * x - c[s][4] * y;
+            x = y;
+        }
+        h[i] = x, sum += x;
+    }
+    for (int i = 0; i <= N; i++) machine_analog[i] = (float)(h[i] / sum * MACHINE_PER); // unity at DC
+}
+
 static void build(void) {
+    build_machine();
     // The step is the kernel's running integral: 0 at the start, 1 after READER_TAPS samples.
     enum { N = READER_TAPS * READER_PHASES * SUB };
     static double sum[READER_TAPS * READER_PHASES + 1];

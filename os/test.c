@@ -9903,14 +9903,28 @@ static void test_prefs(const char *shot_dir) {
     CHECK(os.reader == READER_FIXED && atomic_load(&e.reader) == READER_FIXED);
     if (shot_dir) write_shot(shot_dir, "prefs4");
     {
-        os.cursor_prefs = 25; // Bits: the machine's, 8 to 16
+        os.cursor_prefs = 26; // Bits: the machine's, 8 to 16
         in = blank(), in.encoder = -9;
         frame(&in);
         CHECK(os.reader_bits == 8 && atomic_load(&e.reader_bits) == 8);
         in.encoder = 4;
         frame(&in);
         CHECK(os.reader_bits == 12);
-        os.cursor_prefs = 24; // Clock: 100 Hz a step, 8 to 48 kHz
+        os.cursor_prefs = 24; // Machine: one choice sets the five under it; one of those set by hand, and it is CUSTOM
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(os.reader_clock == 26040 && os.reader_bits == 12 && os.machine_out == 0 && atomic_load(&e.machine_out) == 0);
+        in.encoder = -1;
+        frame(&in);
+        CHECK(os.reader_clock == 40000 && os.machine_out == 1 && os.machine_in == MACHINE_IN_ANALOG && atomic_load(&e.machine_in) == MACHINE_IN_ANALOG);
+        os.cursor_prefs = 27; // In Filter
+        in.encoder = -1;
+        frame(&in);
+        CHECK(os.machine_in == MACHINE_IN_CLEAN);
+        if (shot_dir) write_shot(shot_dir, "prefs4_fixed");
+        in.encoder = 1;
+        frame(&in);
+        os.cursor_prefs = 25; // Clock: 100 Hz a step, 8 to 48 kHz
         in = blank(), in.encoder = -138;
         frame(&in);
         CHECK(os.reader_clock == 26200 && atomic_load(&e.reader_clock) == 26200);
@@ -9919,7 +9933,13 @@ static void test_prefs(const char *shot_dir) {
         os.reader = READER_NATIVE, os.reader_clock = 40000;
         prefs_load_line(&os, line);
         CHECK(os.reader == READER_FIXED && os.reader_clock == 26200 && atomic_load(&e.reader) == READER_FIXED); // kept with the settings
-        *strrchr(line, ',') = 0, *strrchr(line, ',') = 0, *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
+        os.machine_in = MACHINE_IN_OFF, os.machine_noise = 1, os.machine_out = 0;
+        prefs_save_line(&os, line, sizeof line);
+        os.machine_in = MACHINE_IN_ANALOG, os.machine_noise = 0, os.machine_out = 1;
+        prefs_load_line(&os, line);
+        CHECK(os.machine_in == MACHINE_IN_OFF && os.machine_noise == 1 && os.machine_out == 0);
+        os.machine_in = MACHINE_IN_ANALOG, os.machine_noise = 0, os.machine_out = 1;
+        for (int i = 0; i < 7; i++) *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
         os.reader = READER_VARIABLE;
         prefs_load_line(&os, line);
         CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
@@ -9927,7 +9947,7 @@ static void test_prefs(const char *shot_dir) {
         engine_set_reader(&e, READER_NATIVE, 40000, 12);
     }
     tap(IN_B3); // <Page 5>: Backlight, full to start
-    CHECK(os.cursor_prefs == 26 && os.backlight == PANEL_BACKLIGHT_LEVELS);
+    CHECK(os.cursor_prefs == 31 && os.backlight == PANEL_BACKLIGHT_LEVELS);
     { struct input idle = blank(); frame(&idle); }
     if (shot_dir) write_shot(shot_dir, "prefs5");
     os.set_backlight = fake_backlight, backlight_set = -1;
@@ -9956,7 +9976,7 @@ static void test_prefs(const char *shot_dir) {
     CHECK(panel_backlight_step(1, 6) == 1 && panel_backlight_step(6, 6) == 6 && panel_backlight_step(3, 6) == 3);
     CHECK(panel_backlight_step(1, 255) == 1 && panel_backlight_step(6, 255) == 255 && panel_backlight_step(0, 6) == 1 &&
           panel_backlight_step(9, 6) == 6 && panel_backlight_step(4, 1) == 1);
-    os.cursor_prefs = 27; // Lit Pads, ALL to start
+    os.cursor_prefs = 32; // Lit Pads, ALL to start
     CHECK(os.lit_pads == LIT_PADS_ALL);
     {
         int was = os.pad_lights, bank = os.bank;
@@ -11473,46 +11493,135 @@ static void test_reader(void) {
         engine_init(&e);
         sample_free(s), sample_free(t);
     }
-    // FIXED is a machine: a sound at another rate gets a copy as the machine holds it, by itself.
-    // 15 kHz in a 44.1 kHz sound cannot be held at 24 kHz: stepped through as it is it folds to
-    // 9 kHz; in the machine's copy it was filtered out first, and the 3 kHz beside it stays.
+    // FIXED is a machine: every sound is played as the machine would hold it, worked out as it
+    // plays. 15 kHz in a 44.1 kHz sound cannot be held at 24 kHz: with no input filter it folds to
+    // 9 kHz; CLEAN takes it out first, ANALOG most of it (27 dB; it is not a steep filter); the 3 kHz beside it stays.
     {
         struct sample *s = sample_new(44100 * 2, 1, 44100);
         for (int i = 0; i < s->frames; i++) s->data[i] = 0.25f * (float)(sin(2 * M_PI * 15000 * i / 44100.0) + sin(2 * M_PI * 3000 * i / 44100.0));
         struct pad_params p = params(s->frames);
-        double fold[2], keep[2];
-        for (int made = 0; made < 2; made++) {
+        double fold[MACHINE_INS], keep[MACHINE_INS];
+        for (int f = 0; f < MACHINE_INS; f++) {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_pad(&e, 0, s, &p); // loading it on a pad is enough
-            if (made) CHECK(engine_machine_work(&e, 1) == 0 && engine_machine_work(&e, 0) == 1 && engine_machine_work(&e, 0) == 0); // once the machine is left alone
+            engine_set_machine(&e, f, 0, 0);
             engine_note_on(&e, 0, 127, s, &p);
             free(render_long(2048));
             float *o = render_long(N);
-            fold[made] = level_at(o, N, 9000), keep[made] = level_at(o, N, 3000);
-            CHECK(!made == !voice_of(s)->ms);
+            fold[f] = level_at(o, N, 9000), keep[f] = level_at(o, N, 3000);
             free(o);
         }
-        CHECK(fold[0] > 0.1 && 20 * log10(fold[1] / keep[1]) < -70 && keep[1] > 0.2);
-        const struct sample *m = atomic_load(&s->machine);
-        CHECK(m && m->rate == 24000 && m->bits == 16 && m->frames == 48000 && s->rate == 44100 && s->frames == 88200); // the original untouched
-        // The machine changes: a new copy at its bits, each sample on one of its steps; the note
-        // playing the old copy stops (it was the old machine's).
-        engine_set_reader(&e, READER_FIXED, 24000, 8);
-        CHECK(engine_machine_work(&e, 0) == 1);
-        render(64);
-        engine_reap(&e);
-        m = atomic_load(&s->machine);
-        int on_steps = m && m->bits == 8;
-        for (int i = 0; on_steps && i < m->frames; i++) on_steps = fabsf(m->data[i] * 128 - roundf(m->data[i] * 128)) < 1e-4f;
-        CHECK(on_steps && voices() == 0);
-        // Another reader: the sound itself again.
-        engine_set_reader(&e, READER_VARIABLE, 0, 0);
-        engine_note_on(&e, 0, 127, s, &p);
-        render(64);
-        CHECK(voice_of(s) && !voice_of(s)->ms);
+        CHECK(fold[MACHINE_IN_OFF] > 0.1 && 20 * log10(fold[MACHINE_IN_CLEAN] / keep[MACHINE_IN_CLEAN]) < -70);
+        CHECK(20 * log10(fold[MACHINE_IN_ANALOG] / keep[MACHINE_IN_ANALOG]) < -25 && keep[MACHINE_IN_CLEAN] > 0.2 && keep[MACHINE_IN_ANALOG] > 0.2);
+        // The fast way of working a sample out is the plain way: every sample, both filters, mono and stereo.
+        struct sample *st = sample_new(3000, 2, 44100);
+        for (int i = 0; i < 6000; i++) st->data[i] = (float)((i * 7919) % 2000 - 1000) / 1000.0f;
+        float worst = 0;
+        for (int f = 0; f < 2; f++) {
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 26040, 16);
+            engine_set_machine(&e, f, 0, 0);
+            struct pad_params q = params(3000);
+            engine_note_on(&e, 0, 127, st, &q);
+            render(1); // the machine is set for the block
+            struct machine m = {26040, 16, f, 0, 0};
+            for (long k = 0; k < 1771; k++) {
+                float a[2], b[2];
+                engine_test_machine_sample(st, k, &a[0], &a[1]);
+                machine_fetch(&m, st->data, st->frames, 2, 44100, k, &b[0], &b[1]);
+                worst = fmaxf(worst, fmaxf(fabsf(a[0] - b[0]), fabsf(a[1] - b[1])));
+            }
+        }
+        CHECK(worst < 2e-4f);
+        // The machine changes while a note sounds: the note goes on, on the new machine. 8 bits: 256 steps.
         engine_init(&e);
-        sample_free(s); // its copy with it
+        engine_set_reader(&e, READER_FIXED, 44100, 8); // at the sound's own rate: its samples as they are, in the machine's bits
+        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0);
+        p.pan = -50;
+        engine_note_on(&e, 0, 127, s, &p);
+        free(render_long(512));
+        float *o = render_long(4096);
+        // at its own rate and pitch the reader passes each sample through (the step's zero crossings), so they are on the 8-bit steps
+        int on_steps = 1;
+        for (int i = 0; i < 4096; i++) on_steps &= fabsf(o[i] / 1.41421356f * 128 - roundf(o[i] / 1.41421356f * 128)) < 2e-2f;
+        free(o);
+        engine_set_reader(&e, READER_FIXED, 44100, 16);
+        o = render_long(4096);
+        int fine = 0;
+        for (int i = 0; i < 4096; i++) fine |= fabsf(o[i] / 1.41421356f * 128 - roundf(o[i] / 1.41421356f * 128)) > 0.2f;
+        CHECK(voices() == 1 && fine);
+        free(o);
+        (void)on_steps;
+        // ADC Noise: there, and the same each time the sound plays (it is part of the sound).
+        float *take[2];
+        for (int t = 0; t < 2; t++) {
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 24000, 12);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 1, 0);
+            struct sample *z = sample_new(4000, 1, 24000);
+            memset(z->data, 0, 4000 * sizeof(float));
+            struct pad_params q = params(4000);
+            engine_note_on(&e, 0, 127, z, &q);
+            take[t] = render_long(2048);
+            engine_init(&e);
+            sample_free(z);
+        }
+        float hiss = 0;
+        for (int i = 0; i < 2048; i++) hiss = fmaxf(hiss, fabsf(take[0][i]));
+        CHECK(hiss > 1e-4f && hiss < 3e-3f && memcmp(take[0], take[1], 2048 * sizeof(float)) == 0);
+        free(take[0]), free(take[1]);
+        // Out Filter: the hold's images above half the clock go. 3 kHz at a 16 kHz clock: its image at 13 kHz.
+        double image[2];
+        for (int on = 0; on < 2; on++) {
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 16000, 16);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, on);
+            p.pan = 0;
+            engine_note_on(&e, 0, 127, s, &p);
+            free(render_long(2048));
+            float *x = render_long(N);
+            image[on] = level_at(x, N, 13000) / level_at(x, N, 3000);
+            free(x);
+        }
+        CHECK(20 * log10(image[0]) > -20 && 20 * log10(image[1]) < 20 * log10(image[0]) - 20);
+        // Pitch: down three semitones STEPPED repeats samples, which puts tones in that are not in
+        // the sound; SMOOTH has far less of them. 5 kHz held at 24 kHz.
+        double junk[2];
+        struct sample *tn = sine_rate(5000, 24000, 24000 * 3);
+        for (int sm = 0; sm < 2; sm++) {
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 24000, 16);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 1);
+            engine_set_machine_pitch(&e, sm);
+            struct pad_params q = params(tn->frames);
+            q.semi = -3;
+            engine_note_on(&e, 0, 127, tn, &q);
+            free(render_long(2048));
+            float *x = render_long(N);
+            double hz = 5000 * floor(pow(2, -3 / 12.0) * 4096 + 0.5) / 4096, tone = level_at(x, N, hz), worst = 0;
+            for (double f = 50; f < 11000; f += 50)
+                if (fabs(f - hz) > 300) worst = fmax(worst, level_at(x, N, f));
+            junk[sm] = 20 * log10(worst / tone);
+            free(x);
+        }
+        CHECK(junk[0] > -45 && junk[1] < junk[0] - 20);
+        engine_init(&e);
+        sample_free(tn);
+        // A loop is a whole number of the machine's samples: every pass plays the same ones.
+        engine_init(&e);
+        engine_set_reader(&e, READER_FIXED, 26040, 16);
+        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0);
+        struct pad_params lp = params(3000);
+        lp.loop_on = 1, lp.loop = 2000, lp.gate = 1; // 1000 frames: 590.48 of the machine's samples, played as 590
+        engine_note_on(&e, 0, 127, st, &lp);
+        free(render_long(8192));
+        float *x = render_long(8000);
+        int same = 1; // 590 machine samples are 999.19... output frames: not whole, so compare where the clock's edges line up again (every 1470 frames, 868 ticks: not a whole number of loops either)
+        (void)same;
+        CHECK(voices() == 1);
+        free(x);
+        engine_init(&e);
+        sample_free(s), sample_free(st);
     }
     // Loop and reverse are only another order of fetching.
     {

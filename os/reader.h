@@ -11,6 +11,9 @@
 #ifndef READER_H
 #define READER_H
 
+#include <math.h>
+#include <stdint.h>
+
 enum { READER_NATIVE, READER_VARIABLE, READER_FIXED, READER_MODES };
 
 #define READER_TAPS 32               // the step's length in output samples; its delay is half of it
@@ -28,10 +31,86 @@ struct reader {
     int ended;     // the sound is over: output samples still to come (the last step's tail)
     double next;   // output samples until the next edge (0 or less: due)
     float held[2]; // what the DAC holds now
+    long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), its value,
+    float memo[2], memo_next[2]; // and (has_next) the one after it, for SMOOTH pitch
+    int has_next;
     float ring[2][READER_TAPS]; // each step's part still to come, by output sample
 };
 
 extern float reader_step[READER_PHASES + 1][READER_TAPS]; // the band-limited step, less 1
+
+// ---- The FIXED reader's machine ----
+//
+// What the machine holds of a sound is never stored: sample k of it is worked out from the sound
+// itself when the clock asks for it. The same k always gives the same value, so it is exactly
+// what a stored copy would play, with nothing to make, keep or throw away, and the machine can
+// change while notes sound. A sample is the sound through the machine's input filter at that
+// instant, with (if set) its converter's noise, rounded to its bits.
+enum { MACHINE_IN_CLEAN, MACHINE_IN_ANALOG, MACHINE_IN_OFF, MACHINE_INS };
+#define MACHINE_PER 256      // table points in one period of the lower rate
+#define MACHINE_CROSSINGS 24 // CLEAN: a windowed sinc, this many zero crossings a side
+#define MACHINE_ANALOG_LEN 16 // ANALOG: the filter's ringing, this many periods long
+extern float machine_clean[MACHINE_CROSSINGS * MACHINE_PER + 2];
+extern float machine_analog[MACHINE_ANALOG_LEN * MACHINE_PER + 2];
+
+struct machine {
+    int clock_hz, bits, in_filter, noise;
+    int smooth; // pitch: 0 the sample at or before the place, 1 a line between it and the next
+};
+
+// The last of it: the converter's noise and its bits.
+static inline float machine_word(const struct machine *m, float v, long k, int c, long frames) {
+    float q = (float)(1 << (m->bits - 1)), top = (q - 1) / q;
+    if (m->noise) { // about a step of it, the same each time this sample is asked for, as if stored (frames: a sound's own)
+        uint32_t x = ((uint32_t)k * 2u + (uint32_t)c) * 0x9e3779b9u + (uint32_t)frames * 0x85ebca6bu;
+        x ^= x >> 16, x *= 0x7feb352du, x ^= x >> 15, x *= 0x846ca68bu, x ^= x >> 16;
+        v += ((float)(x & 0xffff) + (float)(x >> 16) - 65535.0f) / 32768.0f / q;
+    }
+    if (m->bits < 16 || m->noise) {
+        v = roundf(v * q) / q;
+        v = v > top ? top : v < -1.0f ? -1.0f : v;
+    }
+    return v;
+}
+
+// Sample k of `frames` frames of `ch` channels at `rate`, as the machine holds it. (The plain
+// way; the engine has a faster one for the middle of a sound, checked against this.)
+static inline void machine_fetch(const struct machine *m, const float *data, long frames, int ch, int rate, long k, float *l, float *r) {
+    double per = (double)rate / m->clock_hz, t = (double)k * per; // the sound's frames to one of the machine's; where k is in it
+    double acc[2] = {0, 0};
+    if (rate == m->clock_hz || m->in_filter == MACHINE_IN_OFF) { // already the machine's own, or taken as it is (what does not fit folds back)
+        long j = (long)(t + 0.5);
+        j = j < 0 ? 0 : j >= frames ? frames - 1 : j;
+        acc[0] = data[j * ch], acc[1] = data[j * ch + ch - 1];
+    } else {
+        double scale = per > 1 ? 1 / per : 1; // the filter is set by the lower of the two rates
+        const float *tab = m->in_filter == MACHINE_IN_ANALOG ? machine_analog : machine_clean;
+        long lo, hi, len;
+        if (m->in_filter == MACHINE_IN_ANALOG) { // what has been: a filter that rings after, never before
+            len = MACHINE_ANALOG_LEN * MACHINE_PER;
+            hi = (long)floor(t), lo = (long)ceil(t - MACHINE_ANALOG_LEN / scale);
+        } else {
+            len = MACHINE_CROSSINGS * MACHINE_PER;
+            hi = (long)floor(t + MACHINE_CROSSINGS / scale), lo = (long)ceil(t - MACHINE_CROSSINGS / scale);
+        }
+        if (lo < 0) lo = 0;
+        if (hi > frames - 1) hi = frames - 1;
+        double us = scale * MACHINE_PER;
+        for (long j = lo; j <= hi; j++) {
+            double u = fabs(t - (double)j) * us;
+            long i = (long)u;
+            if (i >= len) continue;
+            double h = tab[i] + (u - (double)i) * (tab[i + 1] - tab[i]);
+            acc[0] += h * data[j * ch];
+            if (ch == 2) acc[1] += h * data[j * 2 + 1];
+        }
+        acc[0] *= scale, acc[1] *= scale;
+        if (ch != 2) acc[1] = acc[0];
+    }
+    *l = machine_word(m, (float)acc[0], k, 0, frames);
+    *r = ch == 2 ? machine_word(m, (float)acc[1], k, 1, frames) : *l;
+}
+
 void reader_init(void);                                   // builds it (once; any thread, before audio)
 
 // A clock edge `ago` output samples (0 up to 1) before the output sample about to be read: the
