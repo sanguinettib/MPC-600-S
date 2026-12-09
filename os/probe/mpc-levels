@@ -1,0 +1,11 @@
+#!/bin/sh
+# Shows live what the MPC Sample's knobs do to the audio (level-probe, beside this script), for a
+# cable from the line output to the line input. Writes levels.txt next to the app. STOP ends it.
+[ $# -eq 0 ] || exit 0 # the start script's --codec-volume calls: nothing to do
+
+DIR="${MPC_APP_DIR:-.}"
+cp "$DIR/level-probe" /run/level-probe && chmod 755 /run/level-probe
+/run/level-probe "$DIR" >"$DIR/levels-run.txt" 2>&1
+rm -f /run/level-probe
+sync
+exit 0

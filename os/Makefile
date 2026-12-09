@@ -46,6 +46,29 @@ $(BIN)/mpc-probe.zip: $(BIN)/ctl-dump os/probe/mpc-probe tools/make_autorun.py
 	python3 tools/make_autorun.py mpc-probe os/probe/mpc-probe $(BUILD)/probe $(BIN)/ctl-dump
 	cp $(BUILD)/probe/mpc-probe.zip $@
 
+# The sample-rate probe: what the card accepts besides 44.1 kHz. mpc-rateprobe plays silence only;
+# mpc-rateloop also plays a test signal for a line-out to line-in cable.
+$(BIN)/rate-probe: os/probe/rate_probe.c os/probe/pcm.h
+	mkdir -p $(BIN)
+	$(ZIGDEV) -static -O2 -s $(WARN) -D_DEFAULT_SOURCE -o $@ $< -lm
+
+$(BIN)/mpc-rateprobe.zip: $(BIN)/rate-probe os/probe/mpc-rateprobe tools/make_autorun.py
+	python3 tools/make_autorun.py mpc-rateprobe os/probe/mpc-rateprobe $(BUILD)/rateprobe $(BIN)/rate-probe
+	cp $(BUILD)/rateprobe/mpc-rateprobe.zip $@
+
+$(BIN)/mpc-rateloop.zip: $(BIN)/rate-probe os/probe/mpc-rateprobe tools/make_autorun.py
+	python3 tools/make_autorun.py mpc-rateloop os/probe/mpc-rateprobe $(BUILD)/rateloop $(BIN)/rate-probe
+	cp $(BUILD)/rateloop/mpc-rateloop.zip $@
+
+# The level probe: a tone out, the level coming back and the knobs' reported positions, on the display.
+$(BIN)/level-probe: os/probe/level_probe.c os/probe/pcm.h os/panel.c os/lcd.c $(OS_HDR)
+	mkdir -p $(BIN)
+	$(ZIGDEV) -static -O2 -s $(FLAGS) -o $@ os/probe/level_probe.c os/panel.c os/lcd.c -lm -lpthread
+
+$(BIN)/mpc-levels.zip: $(BIN)/level-probe os/probe/mpc-levels tools/make_autorun.py
+	python3 tools/make_autorun.py mpc-levels os/probe/mpc-levels $(BUILD)/levels $(BIN)/level-probe
+	cp $(BUILD)/levels/mpc-levels.zip $@
+
 # The USB individual-outs test: an 18-channel USB audio gadget playing a tone on each channel.
 $(BIN)/mpc-usbouts: os/probe/usbaudio_test.c
 	mkdir -p $(BIN)

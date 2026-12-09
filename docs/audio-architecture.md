@@ -1,0 +1,408 @@
+# Audio architecture: machine rate, clock emulation, conversion and bit depth
+
+Status: proposal, revised after review (2026-12-09). Target: a personal build on MPC Sample stock
+firmware 1.3. Companion: `audio-implementation-plan.md`. Review outcome: section 12.
+
+## 1. Goal
+
+Give the instrument the working concept of an old sampler: the machine has a sample rate, and
+everything (recording, playback, effects, conversion) follows from it. Two ways of getting there,
+selectable at start-up:
+
+- **MACHINE**: the whole engine runs at a low fixed rate (for example 22.05, 24 or 32 kHz). The
+  instrument *is* a low-rate fixed-clock sampler; nothing in the voices is emulated.
+- **EMULATION**: the engine runs at full rate and each program plays through a modelled vintage
+  converter (its own clock, held samples, optional reconstruction filter).
+
+The present behaviour stays as a third profile, **STANDARD** (44.1 kHz), and is the default.
+
+Out of scope: per-voice hardware clocks (one DAC) and non-standard codec rates (the driver refuses
+them).
+
+## 2. What we know
+
+### 2.1 Hardware
+
+From inMusic's kernel source (branch `mpc-sample/1.3.0`) and the AK4558 datasheet.
+
+| Item | Fact | Source |
+|---|---|---|
+| Codec | AK4558 stereo ADC+DAC, I2C bus 2, address 0x10 | `rk3566-az07-ac50.dts`, `ak4558.c` |
+| Clocking | RK3566 I2S is clock master; master clock = 512 × rate, from the SoC's fractional divider; bit clock = 64 × rate | `mclk-fs = <512>`, `rockchip_i2s_tdm.c` |
+| Driver rates | 8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48, 88.2, 96, 128, 176.4, 192 kHz | `ak4558_hw_params` |
+| Rate limit, firmware 1.3 | None: `convert-rate` only acts on DPCM links; this card is a plain link | `simple-card.c` |
+| Rate limit, firmware 1.4 | 44.1 kHz only (`system-clock-frequency = <22579200>`) | 1.4 device tree |
+| Format | S32_LE is the only format common to codec and I2S; playback and capture share one rate | `ak4558_dai` |
+| Filter controls | `Playback Digital Filter`, `Capture Digital Filter`: Sharp, Short Delay Sharp, Slow, Short Delay Slow. Power-on default is Short Delay Sharp | `ak4558_snd_controls`, register defaults |
+| Fifth DAC filter | "Super slow roll-off" (register 06h, bit 2), close to no filter at all. Not exposed by the driver; reachable only by a raw I2C write. The datasheet says the codec's volume control cannot be used with it | datasheet |
+| Codec clock limits | 512 × rate is valid in normal speed only (8–54 kHz). Maximum master clock 36.864 MHz | datasheet |
+
+Consequences:
+
+- **22.05, 24, 32 and 48 kHz are inside the codec's specification.** They have not been shown running
+  on a device; that is the first thing to test.
+- **88.2 and 96 kHz are not usable.** The fixed 512× ratio would need a 45–49 MHz master clock, above
+  the codec's maximum. A hardware high-rate mode is therefore dropped; section 4 explains what
+  replaces it.
+- **The slow roll-off filter is gentle, but not a held DAC.** Approximate datasheet figures, scaling
+  with the rate: DAC flat to 0.2 × rate, -3 dB near 0.41 × rate, fully attenuating from 0.87 × rate;
+  ADC -6 dB at 0.456 × rate, fully attenuating from 0.76 × rate. At 22.05 kHz the DAC is 3 dB down
+  near 9 kHz and passes nothing above 19 kHz. Running the codec at a low rate with this filter mostly
+  gives a duller top, with only a little image leakage.
+
+### 2.2 Measured on the device (firmware 1.3.0.12, 2026-12-09)
+
+From `rate-probe` with a cable from line out to line in (`os/probe/rate_probe.c`).
+
+| Question | Result |
+|---|---|
+| Rates that open (playback and capture together) | 22.05, 32, 44.1 and 48 kHz. **24 kHz is refused** (invalid argument) |
+| True rate against the system clock | Within 5 ppm at every rate; master clock exactly 512 × rate |
+| Periods | 32, 64, 128 and 256 frames all run without stream errors (one error at 48 kHz, period 32) |
+| Memory | 2 GB total, about 1.8 GB available |
+| `/dev/i2c-2` | Absent: the super slow filter cannot be reached |
+| Controls as the stock app leaves them | Both filters Short Delay Sharp; capture high-pass on; playback volume 255 |
+| Loop gain, line out to line in | 0 dB (a -20 dBFS tone returns at -20.0 / -20.3 dBFS left / right) |
+| Noise floor of the loop | About -101 dBFS RMS |
+| Main volume knob (level probe) | **Digital.** Turning it end to end moved the returning level by 0.0 dB: the panel reports its position and software applies the gain |
+| Input gain knob (level probe) | **Analog, ahead of the ADC.** End to end it moved a -20 dBFS tone from about -83 dBFS to clipping: at least 85 dB of range, more than 20 dB of gain at the top. The panel does not report its position |
+
+Response of the DAC and ADC in series, both on the same filter. Frequencies as a fraction of the
+rate; the figures are the same at every rate to within 0.02.
+
+| Filter | -1 dB | -3 dB | -6 dB | At 0.45 × rate | Round-trip delay, period 128 | Ringing before the peak |
+|---|---|---|---|---|---|---|
+| Sharp | 0.46 | 0.48 | 0.49 | -0.5 dB | 304 frames | Yes (-20 dB of the energy) |
+| Short Delay Sharp | 0.46 | 0.48 | 0.49 | -0.5 dB | 268 | None (-65 dB) |
+| Slow | 0.28 | 0.35 | 0.40 | -10 dB | 271 | Almost none (-58 dB) |
+| Short Delay Slow | 0.30 | 0.36 | 0.42 | -8.5 dB | 268 | None (-65 dB) |
+
+So recording and playing back through Short Delay Slow at 22.05 kHz is 3 dB down at 8 kHz, and at
+32 kHz at 11.6 kHz. A loop-back at one rate cannot show the DAC's images (the ADC folds each one
+back onto its own tone), so image leakage is still unmeasured.
+
+Consequences of the knobs: the input gain knob is a real record level, so quantising a take at
+its recorded level (section 8, Level OFF) behaves as on a hardware sampler, and the ADC can be
+clipped, so the record page's meter matters. Loop gain depends on that knob (the 0 dB above was
+its position that day). The main volume costs converter resolution when turned down, which is
+harmless for 12-bit material (its own noise is 27 dB above the converter's).
+
+Effect on the design: NATIVE exists at 22.05 and 32 kHz, not 24 kHz. HELD at 24 kHz is unaffected
+(its codec rate is 48 kHz). EMULATION can use 48 kHz. Periods down to 32 frames are available, so
+latency at low rates is not a problem.
+
+### 2.3 The engine today
+
+- One compile-time rate, `ENGINE_RATE` 44100, in about 55 places; `fx.c` and `master.c` each have
+  their own `SR`; further bare 44100-derived constants sit in `disk.c`, `recorder.h`, `record.c`,
+  `zones.c`, `onset.c`, `xl.c`, `mpcsave.c`.
+- **Playback** (`render_voice`): 4.12 fixed-point step; each output is the stored sample at or before
+  the position. Correct for a machine whose DAC clock equals the engine rate, and only then. For a
+  sound at another rate every image of the staircase folds to an unrelated frequency (measured:
+  3 kHz sine stored at 29.76 kHz gives tones at 17.3 and 11.3 kHz at about -20 dBc, and more below).
+- **Recording**: the take is stored as 16-bit integers at 44.1 kHz, converted by a windowed-sinc
+  resampler (Blackman, 4 zero crossings a side), normalized, then rounded to 16/12/8/4 bits, no dither.
+- **Rate conversion exists in at least eight places** with four different methods: sinc
+  (`recorder.c`), held copy (`rec_convert_44k`, `fxpage.c`), linear (`xpm.c`, `xl.c`), and others in
+  `mpcsave.c`, `os.c`, `record.c`, plus a 16-tap sinc for USB clock drift (`alsa_out.c`).
+- **Files**: WAV 8/16/24/32-bit and float load into 32-bit float at their own rate, unconverted.
+  Programs save float WAV (exact); single sounds save 24-bit WAV or 16-bit `.snd`.
+- A sound has no record of its bit depth.
+
+## 3. Rates and the rule
+
+| Name | Symbol | Meaning |
+|---|---|---|
+| Codec rate | Fc | The rate the AK4558 runs at. One of the driver's rates. |
+| Engine rate | Fe | The rate of the audio thread, the mix and all effects. Fc = N × Fe with N a whole number (1, 2, 3 or 4). |
+| Sound rate | Fs | The rate a stored sound was sampled at. A property of the sound, saved with it. |
+| Machine clock | Fm | The DAC clock of the machine being played. In MACHINE it is Fe. In EMULATION it is a parameter of the program. |
+
+**Rule: rate conversion is explicit and offline.** The real-time path never interpolates to hide a
+rate mismatch. Two real-time components relate rates, and both model a converter, not a correction:
+the voice reader (section 5) and the converter stage (section 4.1).
+
+## 4. Profiles
+
+| Profile | Fe | Converter stage | Voice reader |
+|---|---|---|---|
+| STANDARD | 44.1 kHz | Codec at 44.1 kHz, filters untouched | Native hold (today's) |
+| MACHINE | 22.05 or 24 kHz (also 11.025, 12, 14.7, 16) | **HELD**: codec at N × Fe (44.1 or 48 kHz), each engine sample held for N codec samples | Native hold |
+| MACHINE | 22.05 or 32 kHz | **NATIVE**: codec at Fe, Short Delay Slow Roll-Off | Native hold |
+| EMULATION | 44.1 or 48 kHz | Codec at Fe, Short Delay Sharp | Clocked hold, per-program machine model |
+
+A profile is a set of independent settings (engine rate, converter stage, reader); the settings page
+offers the profiles, not the raw settings. It is applied by restarting the audio system (section 9).
+
+### 4.1 The converter stage
+
+A thin layer in `alsa_out.c` between the engine and the codec. It makes a converter at Fe out of the
+real one at Fc.
+
+- **Output, HELD**: each engine sample is written N times. That is exactly a DAC holding its value:
+  the hold's treble droop and the images up to Fc/2 are physically produced, then the codec's own
+  sharp filter removes the rest. At Fe = 22.05 kHz, images from 11 to 22 kHz come out at full
+  strength, which is the bright edge of an unfiltered old DAC.
+- **Output, NATIVE**: N = 1. The codec's slow filter is the reconstruction filter: smoother and
+  duller, a machine with a good output filter.
+- **Input**: the codec captures at Fc. With N > 1 the stage reduces it to Fe by an input filter and
+  then taking every Nth sample. The filter is the recording page's choice: OFF (everything up to
+  Fc/2 folds, like a raw converter), ANALOG (a recursive low-pass, section 6) or CLEAN (a half-band
+  FIR). With N = 1 the codec's capture filter does the job.
+
+HELD is the recommended form of MACHINE: it has the stronger character, costs nothing, and at
+22.05 kHz it uses the codec at 44.1 kHz, the one rate known to work (it would also run on firmware
+1.4, and USB audio keeps working because the codec side is still 44.1 kHz). NATIVE is the form
+described in the request; it needs the hardware test and gives the subtler result. Both are built;
+32 kHz exists only as NATIVE.
+
+### 4.2 Why MACHINE is authentic, and where it is not
+
+With Fe equal to the machine clock, the existing reader is exactly a fixed-rate sampler: a sound at
+Fe at root pitch passes untouched, and pitching drops or repeats samples on the machine's own clock.
+
+Differences from a real machine, accepted:
+
+- The voice filter, EQ and effects run at Fe and are limited to Fe/2. On hardware the filters were
+  analog and sat after the DAC.
+- Built-in material made for 44.1 kHz (the S600 waves, the metronome click) is regenerated or
+  converted for Fe at start-up, not played by dropping samples.
+
+### 4.3 EMULATION and the high-rate question
+
+The clocked reader removes the fold-back at any engine rate; that is where the audible gain is. It
+does not need a fast codec. What a 2× rate would have added is secondary: images between 22 and
+44 kHz that nobody hears, cheaper voices, and less aliasing in the voice filters and drive.
+
+Since the codec cannot run above 48 kHz here, EMULATION runs at 44.1 kHz (USB audio available, all
+existing material native) or 48 kHz. If the voice filters prove to alias audibly, the remedy is to
+run the voice stage alone at 2 × Fe inside the engine and halve it once per bus; this is deferred
+until a need is shown.
+
+## 5. Playback: the voice reader
+
+The reader turns a stored sound into a signal at Fe. It replaces the line in `render_voice` that
+picks `s->data[i0]`. Everything after it (filter, envelope, pan, sends) is unchanged and plays the
+part of the analog circuitry after a DAC.
+
+### 5.1 Native hold
+
+Today's code. Used in STANDARD and MACHINE.
+
+### 5.2 Clocked hold
+
+Models a DAC that holds each value until its next clock edge, on a clock that is not the engine's.
+
+- At each clock edge the reader fetches the next value and records a *step*: the time of the edge
+  as a fraction of an output sample, and the new value minus the old.
+- Each step is added to the output as a band-limited step: the ideal step plus a tabulated
+  correction (the integral of a windowed sinc) spread over the neighbouring output samples.
+- The result is the staircase a real DAC would produce, low-passed to below Fe/2. The droop and the
+  images below Fe/2 are there because the staircase is real; images above are removed, not folded.
+
+| Clock model | Edges | Fetch | Behaviour |
+|---|---|---|---|
+| **Variable** | Fs × pitch ratio, per voice | The next stored sample, each exactly once | S-series style: pitching up never aliases; pitching down brings images into hearing |
+| **Fixed** | Fm, constant, **one clock shared by all voices of the engine** | The sample at a 4.12 phase stepped by (Fs / Fm) × pitch ratio | MPC60 / SP style: pitching up drops samples and aliases; pitching down repeats them |
+
+Specification points fixed by the review:
+
+- **Kernel**: one length per engine rate, never changed during a note. About 32 taps with the
+  passband ending near 18 kHz at 44.1 kHz, about 30 taps at 48 kHz; 64–128 fractional phases.
+- **Shared fixed clock**: a real fixed-rate machine has one clock. Sharing it keeps layered voices
+  phase-coherent, makes results repeatable for tests, and bounds the cost (at most Fm edges a second
+  per voice).
+- **Variable clock at high pitch**: cost grows with the edge rate (two octaves up from 44.1 kHz is
+  four edges per output sample). The pitch ratio is capped per voice at a tested limit instead of
+  shortening the kernel.
+- **Voice end, steal, loop, reverse**: a voice that ends emits a final step to zero and stays alive
+  in a drain state until its pending corrections are out. Loop jumps and reverse playback are just
+  different fetch orders; the step mechanism does not change.
+- **Latency**: half a kernel, on clocked voices only. Synth voices, the click and native-reader
+  programs have none, so they are delayed by the same amount in EMULATION, and the recorder's and
+  looper's compensation includes it.
+
+### 5.3 Machine model of a program (EMULATION only)
+
+| Field | Values | Default |
+|---|---|---|
+| Clock | VARIABLE, FIXED | VARIABLE (closest to today's sound, without the fold-back) |
+| Fixed clock rate | 8–48 kHz, free | 40.00 kHz |
+| Reconstruction filter | OFF, fixed low-pass (cutoff, 2/4/6 poles) | OFF |
+
+Named presets set these fields ("fixed 40 k", "fixed 26 k unfiltered", "variable"); they name a
+concept, do not claim a real machine's exact figures, and stay editable.
+
+Deferred: a filter that tracks the clock; a per-voice output word (it belongs on the held values
+before the step, not after the level); a CLEAN reader (band-limited interpolation, no hold).
+
+## 6. The sampler front end: one path for every way a sound is made
+
+Recording, resampling, converting a pad's sound and importing a file are the same operation: a signal
+at some rate goes through an input stage and comes out as a stored sound. The proposal is one module
+with one streaming core, which reads the take chunk by chunk (no whole-take copy) and keeps the Live
+Looper's conversion during the pass bit-identical to conversion afterwards.
+
+```
+source at Fin ──> input filter ──> sample at Fs ──> level ──> quantise ──> sound (Fs, bits)
+ take (at Fe)       OFF               pitch            OFF           bits
+ mix bus            CLEAN             (speed-up)       BEFORE BITS   ADC noise
+ a stored sound     ANALOG                             AFTER BITS
+ a file
+```
+
+- **Input filter**. Applied whenever chosen, including when Fs = Fin.
+  - OFF: nothing; whatever lies above Fs/2 folds back.
+  - CLEAN: linear-phase windowed sinc with a Kaiser window, about 64 zero crossings a side
+    (transparent to about 100 dB even between 44.1 and 48 kHz). Offline only, so the cost is fine.
+  - ANALOG: a minimum-phase recursive low-pass (4- or 6-pole Butterworth), cutoff a fraction of Fs.
+    It rings after the transient, not before, and leaks some aliasing. Where the cutoff is above a
+    fifth of Fin the filter runs on a 2× oversampled copy, so its shape is not distorted near the
+    top. A steeper elliptic model is deferred.
+- **Sample at Fs**: the value of the filtered signal at each sample instant, read with the CLEAN
+  kernel at full band. Skipped when Fs = Fin and no pitch is set.
+- **Level and quantise**: section 8.
+
+How the profiles record:
+
+| Profile | Path |
+|---|---|
+| MACHINE, HELD | The converter stage already filtered and reduced the input to Fe (OFF / ANALOG / CLEAN). Default Fs = Fe: the take is the sound, no further conversion. |
+| MACHINE, NATIVE | The codec captured at Fe through its slow filter. Default Fs = Fe: no software conversion at all. |
+| EMULATION, STANDARD | The take is at Fe; the front end filters and samples at the chosen Fs. |
+
+In MACHINE the recording page's rate list is limited to Fe and below.
+
+## 7. Files, projects and conversion
+
+One conversion module, `src`, replaces every ad-hoc converter. Two qualities: OFFLINE (the CLEAN
+kernel) and REALTIME (a short kernel for the USB streams and previews).
+
+**Loading a file or program.** The sound keeps its own rate; nothing is converted silently. A
+preference, *Load conversion*, decides what happens when Fs is not what the profile expects:
+
+| Setting | Effect | Default in |
+|---|---|---|
+| AS IS | Loaded at its own rate. Native reader: plays by drop/repeat, gritty. Clocked reader: plays correctly on its own clock. | STANDARD, EMULATION |
+| CONVERT | Converted to Fe with `src` OFFLINE as it loads; bits unchanged | MACHINE |
+
+Sampling a file "through the machine" (the record settings applied to it) already exists as the
+Convert Sample page and moves onto the front end; it is not a load option.
+
+Files on the card are never modified by loading. A converted sound is written only when the user
+saves; the project then holds sounds at the machine's rate. A project records the profile it was made
+in, so loading it under another profile can say so.
+
+**Existing behaviours folded in.** `Convert to 44.1 kHz` becomes "Convert to engine rate", with a
+choice: *as it sounds* (rendered through the reader, images included) or *clean*. The effect print,
+the `.xpm` layer mix, the 2000XL and MPC 2500 import/export and stems (the stem model needs 44.1 kHz
+in and out) call `src` instead of their own loops.
+
+## 8. Bit depth
+
+**Principle: full precision everywhere except where a machine would have had a converter, and
+exactly one quantisation at each such point.**
+
+| Stage | Today | Proposed |
+|---|---|---|
+| Capture buffer | 16-bit integers: a quantisation before the real one | 32-bit float (the codec's 24 bits intact). About 2.2× today's memory per second at 48 kHz, less than today's at 22.05 kHz; the take length shown to the user follows |
+| Stored sound | float, bit depth unknown | float, plus `bits` (0 = full precision) saved with the sound |
+| Mix, effects, master | float | unchanged |
+| To the codec | float to S32 | unchanged; no dither needed |
+
+**Meaning of `bits`**: every value of the sound lies on the grid k / 2^(bits-1). Anything that
+changes values (effect print, warp, normalize, conversion, resample, AFTER BITS scaling) sets it
+back to 0.
+
+**The quantiser** (the one place a sound's bits are set):
+
+- *Rounding*: to the nearest step, as now.
+- *ADC noise* (new, OFF by default): Gaussian noise of about 0.4 step before rounding. Real
+  converters sat behind analog noise, which stops fades breaking up; the price is a constant hiss in
+  silence (about -76 dBFS at 12 bits, -52 at 8). Worth trying at 12 bits. Seeded from the sample
+  position so streaming and batch conversion match.
+- *Level*, replacing the Normalize switch:
+  - OFF: quantised at the recorded level, as a machine does. Quiet takes use few steps.
+  - BEFORE BITS: today's behaviour; all steps used; cleanest.
+  - AFTER BITS: quantised at the recorded level, then scaled. Keeps the coarse steps of a quiet take
+    while making it loud. (The sound is then off the grid: `bits` = 0.)
+- *16 bits from a higher-precision source*: triangular dither, since the intent there is fidelity.
+- *FULL* is added to the Bits choices (no quantisation), so a 24-bit file or take stays as it is.
+
+**Export.**
+
+- The 16-bit WAV writer scales by 32767 today, which is not the quantiser's grid; it changes to
+  32768 with clamping, as `.snd` and the MPC 2500 writer already do.
+- 16-bit WAV and `.snd`: if `bits` is 1–16 the values are written exactly; otherwise triangular
+  dither is applied.
+- 24-bit WAV: rounded. Float WAV: exact.
+
+Deferred: companded 8-bit formats (µ-law style), which several early samplers used.
+
+## 9. Engine rate as a start-up parameter
+
+`ENGINE_RATE` becomes `engine_rate`, read from preferences before the audio system starts and
+constant afterwards. A change of profile saves the preference and restarts the program; nothing in
+the real-time path has to cope with a rate changing under it.
+
+| Area | What changes |
+|---|---|
+| `alsa_out.c` | Opens playback and capture at Fc; the converter stage; period chosen so the engine block stays near 2.9 ms (the list of tried periods gains 64; minimum to be found by test); start-up hold and fade in time, not frames |
+| Codec controls | Sets both digital filters for the profile and puts back the values found at start on exit (the driver restores its register cache when the stock app reopens the card). STANDARD touches nothing |
+| `engine.c`, `eq.c`, `master.c` | Coefficients and time constants from `engine_rate`; click and fades defined in time; voice filter ceiling stays 0.45 × Fe |
+| `fx.c` | `SR` from `engine_rate`; delay lines, comb and all-pass tables allocated and scaled from the rate; insert-effect cost weights re-measured per rate |
+| Built-in sounds | S600 waves and the click generated for Fe |
+| `seq.c` | Ticks per frame from `engine_rate` (sequences are in ticks and unaffected) |
+| `recorder.*`, `record.c`, `zones.c`, `onset.c` | Chunk, pre-roll and analysis windows in time; rate list capped at Fe; memory estimate |
+| Latency compensation | From the period, the converter stage and the codec's group delay, which the datasheet gives in samples per filter (ADC about 5 or 19, DAC about 6 or 28), plus the clocked reader's half kernel; checked by loop-back |
+| `disk.c`, `xl.c`, `mpcsave.c` | Bounce and export render at Fe; conversions through `src` |
+| USB audio | The gadget stays at 44.1 kHz. Available whenever Fc is 44.1 kHz (STANDARD, EMULATION 44.1, MACHINE HELD 22.05, tapped after the hold). Other rates: deferred, by `src` REALTIME on the ring readers |
+| Stems | Sounds converted to 44.1 kHz and back with `src` |
+| Tests | The host suite keeps running at 44.1 kHz unchanged; new tests run the engine at the other rates |
+
+## 10. Risks and what settles them
+
+| Risk | Consequence | Settled by |
+|---|---|---|
+| The card does not open, or misbehaves, at 22.05 / 24 / 32 / 48 kHz | No NATIVE form, no 24 kHz HELD, EMULATION at 44.1 only. MACHINE HELD at 22.05 kHz is unaffected | Probe on the device (plan, stage 0) |
+| The SoC's divider does not give the exact master clock | Slight pitch error at that rate | Probe reads the clock tree; a loop-back tone measures the true rate |
+| Minimum period at low rates is larger than hoped | Higher latency in NATIVE (HELD keeps the codec's period) | Probe tries the sizes |
+| The clocked reader costs too much at full polyphony | Lower pitch cap, or a shorter kernel at 44.1 kHz | Benchmark on the device early in its stage |
+| Float capture uses too much memory | Shorter maximum take | Probe reports memory; chunked conversion avoids the second copy |
+| The super slow filter is unreachable or unusable | NATIVE keeps the ordinary slow filter | Probe checks for the I2C device; purely optional |
+| Filter settings left behind for the stock app | Stock app sounds different after exit | Restore on exit; a power cycle resets the codec anyway |
+
+## 11. Verification
+
+- **Host tests** (in the existing suite): spur levels of each reader for a sine at several rate
+  ratios (the clocked reader must keep every non-harmonic component below a stated floor); step
+  response of the band-limited step; voice end and drain; shared-clock repeatability; front-end
+  streaming equals batch, bit for bit; converter stage hold and reduce; quantiser statistics; round
+  trips of `bits` through each file format; the whole suite at 44.1 kHz unchanged.
+- **On the device**: loop-back cable from output to input; tones and sweeps per profile and filter;
+  true rate and latency per profile; the CPU meter under a fixed test project.
+
+## 12. Review outcome
+
+An independent review checked the first draft against the code, the kernel source and the codec
+datasheet. What changed as a result:
+
+| Finding | Change |
+|---|---|
+| 88.2 kHz needs a master clock above the codec's maximum | Hardware high-rate mode dropped; EMULATION at 44.1 / 48 kHz (4.3) |
+| The slow filter alone is subtle; a software hold at Fe cannot help | HELD converter stage added: codec at N × Fe (4.1) |
+| A fifth, near-filterless DAC setting exists but is not exposed | Recorded as an optional probe item (2.1) |
+| Fixed clock per voice would be incoherent and unbounded | One shared clock (5.2) |
+| Voice end, kernel changes, latency of unclocked voices unspecified | Specified (5.2) |
+| Output word placed after band-limiting is wrong | Deferred (5.3) |
+| CLEAN kernel too short for 100 dB | About 64 zero crossings a side (6) |
+| ANALOG filters distorted near the top at low Fin | 2× internal oversampling; elliptic deferred (6) |
+| 16-bit WAV writer is off the quantiser grid; `bits` not invalidated by edits | Writer fixed; `bits` rule stated (8) |
+| ADC noise on by default would add hiss | Off by default (8) |
+| Whole-take float copy doubles memory | Chunked streaming core (6) |
+| More converters and 44100 constants than listed | Lists corrected (2.3, 9) |
+| Latency table should follow the filter, not the rate | Changed (9) |
+
+Confirmed by the review: the firmware 1.3 and 1.4 rate behaviour, the clock path, the validity of
+the low rates and 48 kHz, the description of the existing reader and recorder, the spur measurements,
+and the dither choices. Not verified by anyone yet: anything on a real device.

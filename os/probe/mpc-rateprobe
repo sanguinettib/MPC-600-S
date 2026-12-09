@@ -1,0 +1,23 @@
+#!/bin/sh
+# Which sample rates and periods the MPC Sample's sound card accepts (rate-probe, beside this
+# script). Writes rateprobe.txt next to the app. Packaged under two names:
+#   mpc-rateprobe   opens the card and plays silence only; changes no setting
+#   mpc-rateloop    also plays a test signal at -20 dBFS (speaker off) for a cable from the line
+#                   output to the line input, and writes what came back as loop_*.wav
+[ $# -eq 0 ] || exit 0 # the start script's --codec-volume calls: nothing to do
+
+DIR="${MPC_APP_DIR:-.}"
+mode=open
+case "$(basename "$0")" in *loop*) mode=loop ;; esac
+
+cp "$DIR/rate-probe" /run/rate-probe && chmod 755 /run/rate-probe
+{
+  date
+  uname -a
+  cat /etc/os-release 2>/dev/null | head -n 4
+  /run/rate-probe "$mode" "$DIR"
+  echo "[exit $?]"
+} >"$DIR/rateprobe.txt" 2>&1
+rm -f /run/rate-probe
+sync
+exit 0
