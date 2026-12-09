@@ -9890,6 +9890,29 @@ static void test_prefs(const char *shot_dir) {
     }
     in.encoder = 1;
     frame(&in);
+    tap(IN_B3); // <Page 4>: Reader, NATIVE to start; the engine told at once
+    CHECK(os.cursor_prefs == 23 && os.reader == READER_NATIVE && os.reader_clock == 40000);
+    in = blank(), in.encoder = 2;
+    frame(&in);
+    CHECK(os.reader == READER_FIXED && atomic_load(&e.reader) == READER_FIXED);
+    if (shot_dir) write_shot(shot_dir, "prefs4");
+    {
+        os.cursor_prefs = 24; // Clock: 100 Hz a step, 8 to 48 kHz
+        in = blank(), in.encoder = -138;
+        frame(&in);
+        CHECK(os.reader_clock == 26200 && atomic_load(&e.reader_clock) == 26200);
+        char line[240];
+        prefs_save_line(&os, line, sizeof line);
+        os.reader = READER_NATIVE, os.reader_clock = 40000;
+        prefs_load_line(&os, line);
+        CHECK(os.reader == READER_FIXED && os.reader_clock == 26200 && atomic_load(&e.reader) == READER_FIXED); // kept with the settings
+        *strrchr(line, ',') = 0, *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
+        os.reader = READER_VARIABLE;
+        prefs_load_line(&os, line);
+        CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
+        os.reader = READER_NATIVE, os.reader_clock = 40000, os.cursor_prefs = 23;
+        engine_set_reader(&e, READER_NATIVE, 40000);
+    }
     tap(IN_B3); // <Page 1>
     CHECK(os.cursor_prefs == 0);
     // SP-1200 swing: a 16th at 58% lands 4 ticks late; the six settings only.
@@ -11222,12 +11245,187 @@ static void test_wheel_turn(void) {
     os.wheel_fields = 0;
 }
 
+// ---- The clocked reader ----
+
+// A long render of pad 0, the left channel.
+static float *render_long(int frames) {
+    float *o = malloc((size_t)frames * sizeof *o);
+    for (int done = 0; done < frames; done += 128) {
+        render(128);
+        for (int i = 0; i < 128 && done + i < frames; i++) o[done + i] = block[i * 2];
+    }
+    return o;
+}
+
+// The level of x at hz (Hann window), as an amplitude.
+static double level_at(const float *x, int n, double hz) {
+    double re = 0, im = 0, w = 2 * M_PI * hz / ENGINE_RATE;
+    for (int i = 0; i < n; i++) {
+        double win = 0.5 - 0.5 * cos(2 * M_PI * i / (n - 1));
+        re += x[i] * win * cos(w * i), im += x[i] * win * sin(w * i);
+    }
+    return 4 * sqrt(re * re + im * im) / n;
+}
+
+// The strongest thing in x away from every tone in keep[] (20 Hz to half the rate, every 25 Hz), in dB below `ref`.
+static double worst_spur(const float *x, int n, double ref, const double *keep, int nkeep) {
+    double worst = 0;
+    for (double hz = 25; hz < ENGINE_RATE / 2; hz += 25) {
+        int skip = 0;
+        for (int k = 0; k < nkeep; k++) skip |= fabs(hz - keep[k]) < 150;
+        if (skip) continue;
+        double a = level_at(x, n, hz);
+        if (a > worst) worst = a;
+    }
+    return 20 * log10(worst / ref + 1e-12);
+}
+
+static struct sample *sine_rate(double hz, int rate, int frames) {
+    struct sample *s = sample_new(frames, 1, rate);
+    for (int i = 0; i < frames; i++) s->data[i] = 0.5f * (float)sin(2 * M_PI * hz * i / rate);
+    return s;
+}
+
+static void test_reader(void) {
+    enum { N = 16384 };
+    // A 3 kHz tone stored at 29.76 kHz, at its own pitch. Read natively it comes out with tones
+    // that are not in it (folded back about the engine's rate); the variable clock leaves only the tone.
+    static const int RATES[3] = {29760, 40000, 26040};
+    for (int r = 0; r < 3; r++) {
+        for (int mode = READER_NATIVE; mode <= READER_VARIABLE; mode++) {
+            engine_init(&e);
+            engine_set_reader(&e, mode, 0);
+            struct sample *s = sine_rate(3000, RATES[r], RATES[r] * 2);
+            struct pad_params p = params(s->frames);
+            engine_note_on(&e, 0, 127, s, &p);
+            free(render_long(2048)); // past the start
+            float *o = render_long(N);
+            double tone = level_at(o, N, 3000);
+            // What a DAC at that rate really puts below half the engine's rate: the tone's images about its clock.
+            // (One just above half the rate, where the step's filter is still closing, folds to above 18 kHz.)
+            double keep[6] = {3000, RATES[r] - 3000, RATES[r] + 3000, 2 * RATES[r] - 3000, 2 * RATES[r] + 3000,
+                              ENGINE_RATE - (RATES[r] - 3000)};
+            double spur = worst_spur(o, N, tone, keep, 6);
+            if (mode == READER_NATIVE) CHECK(spur > -40); // the fold-back is there
+            else CHECK(spur < -70 && tone > 0.45 && tone < 0.51);
+            free(o);
+            engine_init(&e);
+            sample_free(s);
+        }
+    }
+    // Pitched: up 7 and 12 semitones and down 12, the variable clock still adds nothing of its own
+    // (down 12 the clock is 14.88 kHz: its images at 13.38 and 16.38 kHz are the DAC's, and stay).
+    static const int SEMIS[3] = {7, 12, -12};
+    for (int k = 0; k < 3; k++) {
+        engine_init(&e);
+        engine_set_reader(&e, READER_VARIABLE, 0);
+        struct sample *s = sine_rate(1500, 29760, 29760 * 4);
+        struct pad_params p = params(s->frames);
+        p.semi = SEMIS[k];
+        engine_note_on(&e, 0, 127, s, &p);
+        free(render_long(2048));
+        float *o = render_long(N);
+        double step = floor(29760.0 / ENGINE_RATE * pow(2, SEMIS[k] / 12.0) * 4096 + 0.5) / 4096;
+        double clock = step * ENGINE_RATE, hz = 1500 * clock / 29760;
+        double keep[5] = {hz, clock - hz, clock + hz, 2 * clock - hz, 2 * clock + hz};
+        CHECK(worst_spur(o, N, level_at(o, N, hz), keep, 5) < -70);
+        free(o);
+        engine_init(&e);
+        sample_free(s);
+    }
+    // A steady value comes out as it is, half a step late; when the sound ends the voice plays the
+    // step's tail down to nothing and only then is free.
+    for (int mode = READER_VARIABLE; mode <= READER_FIXED; mode++) {
+        engine_init(&e);
+        engine_set_reader(&e, mode, 40000);
+        struct sample *s = constant(1000);
+        struct pad_params p = params(1000);
+        p.pan = -50; // all to the left, at unity
+        engine_note_on(&e, 0, 127, s, &p);
+        float *o = render_long(1280);
+        float over = 0;
+        for (int i = 0; i < 990; i++) over = o[i] > over ? o[i] : over;
+        CHECK(fabsf(o[0]) < 1e-3f && fabsf(o[READER_DELAY / 2]) < 0.2f && over < 1.41421356f * 1.12f); // half a step late; a band-limited step's overshoot
+        int steady = 1;
+        for (int i = READER_TAPS + 2; i < 990; i++) steady &= fabsf(o[i] - 1.41421356f) < 1e-3f;
+        CHECK(steady);
+        float last = 0;
+        for (int i = 1150; i < 1280; i++) last = fabsf(o[i]) > last ? fabsf(o[i]) : last;
+        CHECK(last == 0 && voices() == 0);
+        int smooth = 1; // the way down is a band-limited step: no jump straight to nothing
+        for (int i = 1; i < 1280; i++) smooth &= fabsf(o[i] - o[i - 1]) < 1.0f;
+        CHECK(smooth);
+        free(o);
+        engine_init(&e);
+        sample_free(s);
+    }
+    // The fixed clock is one clock: two notes started at different moments have their edges at the
+    // same instants, so the same sound started 5 frames apart differs by a whole number of clock
+    // periods (22.05 kHz: an edge every other frame, so a note started on an odd frame waits one).
+    {
+        engine_init(&e);
+        engine_set_reader(&e, READER_FIXED, 22050);
+        struct sample *s = sample_new(4000, 1, 22050);
+        for (int i = 0; i < 4000; i++) s->data[i] = (float)((i * 7919) % 200 - 100) / 100.0f;
+        struct pad_params p = params(4000);
+        engine_note_on(&e, 0, 127, s, &p);
+        float *a = render_long(2048);
+        engine_init(&e);
+        engine_set_reader(&e, READER_FIXED, 22050);
+        render(5); // the clock has run 5 frames: the note starts between two edges (b[0] is frame 5)
+        engine_note_on(&e, 0, 127, s, &p);
+        float *b = render_long(2048);
+        int same = 1, differ = 0;
+        for (int i = 100; i < 1900; i++) same &= fabsf(a[i] - b[i + 1]) < 1e-5f, differ |= fabsf(a[i] - b[i]) > 1e-3f;
+        CHECK(same && differ); // it waited one frame, for the clock's next edge at frame 6
+        free(a), free(b);
+        // Up an octave the fixed clock drops every other sample (and so aliases): 4 kHz at 22.05 kHz
+        // stored, played an octave up, is 8 kHz with the dropped samples' fold at 14.05 kHz.
+        engine_init(&e);
+        engine_set_reader(&e, READER_FIXED, 22050);
+        struct sample *t = sine_rate(7000, 22050, 22050 * 3);
+        struct pad_params q = params(t->frames);
+        q.semi = 12;
+        engine_note_on(&e, 0, 127, t, &q);
+        free(render_long(2048));
+        float *o = render_long(N);
+        CHECK(level_at(o, N, 22050 - 14000) > 0.3); // 14 kHz cannot be held at a 22.05 kHz clock: it is at 8.05 kHz
+        free(o);
+        engine_init(&e);
+        sample_free(s), sample_free(t);
+    }
+    // Loop and reverse are only another order of fetching.
+    {
+        engine_init(&e);
+        engine_set_reader(&e, READER_VARIABLE, 0);
+        struct sample *s = sine_rate(2976, 29760, 2000); // ten samples a cycle: loops seamlessly on 1000..2000
+        struct pad_params p = params(2000);
+        p.loop_on = 1, p.loop = 1000, p.gate = 1;
+        engine_note_on(&e, 0, 127, s, &p);
+        free(render_long(4096));
+        float *o = render_long(N);
+        double keep[3] = {2976, 29760 - 2976, 29760 + 2976};
+        CHECK(voices() == 1 && worst_spur(o, N, level_at(o, N, 2976), keep, 3) < -70);
+        free(o);
+        engine_init(&e);
+        engine_set_reader(&e, READER_VARIABLE, 0);
+        p = params(2000), p.reverse = 1;
+        engine_note_on(&e, 0, 127, s, &p);
+        o = render_long(4096);
+        CHECK(level_at(o + 512, 2048, 2976) > 0.4 && voices() == 0);
+        free(o);
+        engine_init(&e);
+        sample_free(s);
+    }
+}
+
 int main(int argc, char **argv) {
     if (getenv("MPC_TEST_LAYOUT")) forced_layout = atoi(getenv("MPC_TEST_LAYOUT"));
     if (getenv("DEMO_PROJECT")) return demo_project(getenv("DEMO_PROJECT")) != 0 || failures != 0;
     if (getenv("DEMO_PIANO")) return demo_piano(getenv("DEMO_PIANO")) != 0 || failures != 0;
     if (getenv("KIT_SPEC")) return kit_build(getenv("KIT_SPEC"), getenv("KIT_OUT"), getenv("KIT_PREVIEW")) != 0 || failures != 0;
     test_one_shot();
+    test_reader();
     test_keymap();
     test_cpu_worst();
     test_reverse();

@@ -504,6 +504,7 @@ struct os {
     struct { int id, key, channel, note; int64_t until; } aud[16]; // Step Edit's auditions, to be released
     int led_style; // which colours of the two-colour button LEDs light: 0 both, 1 A, 2 B
     void (*set_led_style)(int style);
+    int reader, reader_clock; // Additional Settings 4: how sounds are read (READER_*), and the FIXED clock in Hz
     const struct usbmode_hooks *usbmode; // USB DATA MODE, or NULL where there is none
     int usbm_op, usbm_ask, usbm_watch;   // the step last started; the "Exit anyway?" question; left while starting
 };

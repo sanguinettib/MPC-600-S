@@ -4,6 +4,8 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
+#include "reader.h"
+
 #define ENGINE_RATE 44100
 #define ENGINE_PROGRAM_PADS 128 // eight banks of sixteen
 #define ENGINE_PROGRAMS 24      // as on the MPC3000
@@ -164,6 +166,7 @@ struct voice {
     float fenv;
     int fenv_falling;
     struct filter_state f[2]; // two so the four pole types can cascade
+    struct reader rd; // the clocked reader's state (mode READER_NATIVE: unused)
     float lad_y[2][4], lad_x[2][4]; // S600 LPF: the ladder's four stages, outputs and last inputs, a channel each
 };
 
@@ -210,6 +213,9 @@ struct engine {
         float z[3][2][2]; // each band's state, per channel
         float buf[ENGINE_MAX_BLOCK * 2];
     } bus[ENGINE_BUSES];
+    // How sounds are read (READER_*) and the FIXED reader's clock: each note takes them as it starts.
+    atomic_int reader, reader_clock;
+    long long now; // audio thread: frames rendered so far (the shared fixed clock's time)
     atomic_int bend; // the bend wheel, -8192..8191, for S600 voices
     atomic_int mod;  // the mod wheel, 0..127
     // Runs on the audio thread at the start of each block, after queued events.
@@ -274,6 +280,9 @@ int engine_track_eq(struct engine *e, int track, int on, const float c[3][5]);
 int engine_track_sends(struct engine *e, int track, const unsigned char *levels);
 int engine_set_pad_layers(struct engine *e, int pad, const struct sample *s, const struct sample *s2,
                           const struct pad_params *p);
+// How notes from now on read their sounds: READER_NATIVE (the 4.12 hold on the engine's own
+// grid), or a clocked reader (reader.h); clock_hz is the FIXED reader's clock. Any thread.
+void engine_set_reader(struct engine *e, int mode, int clock_hz);
 void engine_set_bend(struct engine *e, int value); // -8192..8191, any thread
 void engine_set_mod(struct engine *e, int value);  // 0..127
 int engine_update(struct engine *e, int pad, const struct pad_params *p);

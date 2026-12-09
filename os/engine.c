@@ -82,11 +82,18 @@ static void make_clicks(void) {
 
 void engine_init(struct engine *e) {
     memset(e, 0, sizeof *e);
+    reader_init();
+    atomic_store(&e->reader_clock, 40000);
     atomic_store(&e->fx_pad, -1);
     for (int i = 0; i < ENGINE_SLOTS; i++) atomic_store(&e->play_pos[i], -1);
     make_clicks();
     e->click[0] = &click_sample[0];
     e->click[1] = &click_sample[1];
+}
+
+void engine_set_reader(struct engine *e, int mode, int clock_hz) {
+    if (clock_hz >= READER_CLOCK_MIN && clock_hz <= READER_CLOCK_MAX) atomic_store_explicit(&e->reader_clock, clock_hz, memory_order_relaxed);
+    if (mode >= 0 && mode < READER_MODES) atomic_store_explicit(&e->reader, mode, memory_order_relaxed);
 }
 
 void engine_set_click(struct engine *e, int accent, const struct sample *s) {
@@ -369,6 +376,14 @@ static struct voice *start_voice(struct engine *e, const struct event *ev, int o
     v->vel_gain = 1.0f - sens + sens * (hit / 127.0f);
     v->fade = 1.0f;
     v->delay = offset > 0 ? offset : 0;
+    // The clocked reader, for sounds (the metronome's click stays as it is). The fixed clock is
+    // the engine's one clock: the note's first edge is that clock's next, wherever the note starts.
+    if (ev->pad != ENGINE_CLICK_PAD) v->rd.mode = atomic_load_explicit(&e->reader, memory_order_relaxed);
+    if (v->rd.mode == READER_FIXED) {
+        v->rd.clock_hz = atomic_load_explicit(&e->reader_clock, memory_order_relaxed);
+        double period = (double)ENGINE_RATE / v->rd.clock_hz, at = (double)(e->now + v->delay);
+        v->rd.next = ceil(at / period) * period - at;
+    }
     // Dcy Md End holds the level and starts the decay so that it finishes with the sample.
     int after_attack = (p->decay_ms > 0 && !p->gate && !p->decay_end) ? V_DECAY : V_HOLD;
     if (p->synth) after_attack = V_DECAY; // falls to the sustain level
@@ -794,6 +809,26 @@ static double synth_pitch(struct voice *v, int bend, int mod, int frames, float 
 // recorder.c.)
 #define PITCH_STEPS 4096
 
+// The voice's position kept inside its sound: past the end (or, reversed, before the start) a
+// loop takes it round. 0 when the sound is over.
+static inline int voice_in_sound(struct voice *v, int32_t start, int32_t end, int32_t loop) {
+    const struct pad_params *p = &v->p;
+    if (!p->reverse) {
+        if (v->pos >= end) {
+            if (!p->loop_on) return 0;
+            v->pos = loop + fmod(v->pos - end, (double)(end - loop));
+        }
+    } else {
+        int32_t low = p->loop_on ? loop : start;
+        if (v->pos < low) {
+            if (!p->loop_on) return 0;
+            v->pos = (end - 1) - fmod(low - v->pos, (double)(end - low));
+            if (v->pos < low) v->pos = low;
+        }
+    }
+    return 1;
+}
+
 static void render_voice(struct voice *v, float *out, int frames, int e_bend, int e_mod) {
     const struct sample *s = v->s;
     const struct pad_params *p = &v->p;
@@ -809,8 +844,22 @@ static void render_voice(struct voice *v, float *out, int frames, int e_bend, in
     if (p->synth) semis += synth_pitch(v, e_bend, e_mod, frames, &lfo_octaves, &lfo_gain);
     else semis += glide_step(v, frames); // a slide on a drum pad's sound
     double step = (double)s->rate / ENGINE_RATE * pow(2.0, semis / 12.0);
+    double exact = step;
     step = floor(step * PITCH_STEPS + 0.5) / PITCH_STEPS; // the chip's 4.12 pitch steps
     if (step < 1.0 / PITCH_STEPS) step = 1.0 / PITCH_STEPS;
+    // The clocked reader: its clock's period in output samples, and how far through the sound
+    // each edge goes. VARIABLE: one stored sample an edge, the clock following the pitch (past
+    // READER_MAX_EDGES in an output sample, more than one). FIXED: the 4.12 step, at its clock.
+    struct reader *rd = &v->rd;
+    double rd_period = 1, rd_inc = 1;
+    if (rd->mode == READER_VARIABLE) {
+        rd_inc = step > READER_MAX_EDGES ? ceil(step / READER_MAX_EDGES) : 1;
+        rd_period = rd_inc / step;
+    } else if (rd->mode == READER_FIXED) {
+        rd_period = (double)ENGINE_RATE / rd->clock_hz;
+        rd_inc = floor(exact * rd_period * PITCH_STEPS + 0.5) / PITCH_STEPS;
+        if (rd_inc < 1.0 / PITCH_STEPS) rd_inc = 1.0 / PITCH_STEPS;
+    }
     float vol = (float)p->volume / 100.0f;
     float mix = (100.0f - (float)v->track_cut) / 100.0f; // the track mixer's level, on the same curve
     vol = vol * vol * v->vel_gain * lfo_gain * mix * mix;
@@ -850,30 +899,41 @@ static void render_voice(struct voice *v, float *out, int frames, int e_bend, in
     int first = v->delay < frames ? v->delay : frames;
     v->delay -= first;
     for (int n = first; n < frames; n++) {
-        if (!p->reverse) {
-            if (v->pos >= end) {
-                if (!p->loop_on) {
-                    v->stage = V_FREE;
-                    return;
-                }
-                v->pos = loop + fmod(v->pos - end, (double)(end - loop));
+        float l, r;
+        if (rd->mode == READER_NATIVE) {
+            if (!voice_in_sound(v, start, end, loop)) {
+                v->stage = V_FREE;
+                return;
             }
+            int32_t i0 = (int32_t)v->pos;
+            if (i0 < 0) i0 = 0;
+            if (i0 >= s->frames) i0 = s->frames - 1;
+            l = s->data[i0 * ch]; // the sample at or before the position, held (the MPC60)
+            r = ch == 2 ? s->data[i0 * 2 + 1] : l;
         } else {
-            int32_t low = p->loop_on ? loop : start;
-            if (v->pos < low) {
-                if (!p->loop_on) {
+            if (rd->ended) { // the last step's tail, then the voice is free
+                if (--rd->ended == 0) {
                     v->stage = V_FREE;
                     return;
                 }
-                v->pos = (end - 1) - fmod(low - v->pos, (double)(end - low));
-                if (v->pos < low) v->pos = low;
+            } else {
+                while (rd->next <= 0) { // the clock's edges up to this output sample
+                    if (!voice_in_sound(v, start, end, loop)) { // over: the DAC goes to nothing
+                        reader_edge(rd, -rd->next, 0, 0, ch == 2);
+                        rd->ended = READER_TAPS;
+                        break;
+                    }
+                    int32_t i0 = (int32_t)v->pos;
+                    if (i0 < 0) i0 = 0;
+                    if (i0 >= s->frames) i0 = s->frames - 1;
+                    reader_edge(rd, -rd->next, s->data[i0 * ch], ch == 2 ? s->data[i0 * 2 + 1] : 0, ch == 2);
+                    v->pos += p->reverse ? -rd_inc : rd_inc;
+                    rd->next += rd_period;
+                }
+                rd->next -= 1;
             }
+            reader_out(rd, &l, &r, ch == 2);
         }
-        int32_t i0 = (int32_t)v->pos;
-        if (i0 < 0) i0 = 0;
-        if (i0 >= s->frames) i0 = s->frames - 1;
-        float l = s->data[i0 * ch]; // the sample at or before the position, held (the MPC60)
-        float r = ch == 2 ? s->data[i0 * 2 + 1] : l;
 
         for (int c = 0; c < sections; c++) {
             float kc = c + 1 < sections ? k_first : k;
@@ -939,7 +999,7 @@ static void render_voice(struct voice *v, float *out, int frames, int e_bend, in
         }
         out[n * 2] += l * amp * gl;
         out[n * 2 + 1] += r * amp * gr;
-        v->pos += p->reverse ? -step : step;
+        if (rd->mode == READER_NATIVE) v->pos += p->reverse ? -step : step;
     }
 }
 
@@ -1159,6 +1219,7 @@ void engine_render(struct engine *e, float *out, int frames) {
     struct timespec t_end;
     clock_gettime(CLOCK_MONOTONIC, &t_end);
     float took = (float)((t_end.tv_sec - t_start.tv_sec) + (t_end.tv_nsec - t_start.tv_nsec) * 1e-9) / ((float)frames / ENGINE_RATE);
+    e->now += frames;
     float was = atomic_load_explicit(&e->load, memory_order_relaxed);
     atomic_store_explicit(&e->load, took > was ? took : was * 0.995f + took * 0.005f, memory_order_relaxed);
     for (int i = 0; i < ENGINE_SLOTS; i++) atomic_store_explicit(&e->playing[i], playing[i], memory_order_relaxed);
