@@ -92,20 +92,30 @@ static inline float machine_word(const struct machine *m, float v, long k, int c
     return v;
 }
 
+// The filter a sound at `rate` goes through to become the machine's samples. The machine's own
+// input filter is for what its clock cannot hold, so it is for sounds above its rate. A sound
+// below it is first of all a signal to be put back together between its samples (what came out
+// of whatever played it to the machine): that is always the clean filter, at the sound's own
+// rate, or the sound's images would come through the gentle ANALOG one, and all of them with OFF.
+static inline int machine_filter_for(const struct machine *m, int rate) {
+    return rate < m->clock_hz ? MACHINE_IN_CLEAN : m->in_filter;
+}
+
 // Sample k of `frames` frames of `ch` channels at `rate`, as the machine holds it. (The plain
 // way; the engine has a faster one for the middle of a sound, checked against this.)
 static inline void machine_fetch(const struct machine *m, const float *data, long frames, int ch, int rate, long k, float *l, float *r) {
     double per = (double)rate / m->clock_hz, t = (double)k * per; // the sound's frames to one of the machine's; where k is in it
     double acc[2] = {0, 0};
-    if (rate == m->clock_hz || m->in_filter == MACHINE_IN_OFF) { // already the machine's own, or taken as it is (what does not fit folds back)
+    int filter = machine_filter_for(m, rate);
+    if (rate == m->clock_hz || filter == MACHINE_IN_OFF) { // already the machine's own, or taken as it is (what does not fit folds back)
         long j = (long)(t + 0.5);
         j = j < 0 ? 0 : j >= frames ? frames - 1 : j;
         acc[0] = data[j * ch], acc[1] = data[j * ch + ch - 1];
     } else {
         double scale = per > 1 ? 1 / per : 1; // the filter is set by the lower of the two rates
-        const float *tab = m->in_filter == MACHINE_IN_ANALOG ? machine_analog : machine_clean;
+        const float *tab = filter == MACHINE_IN_ANALOG ? machine_analog : machine_clean;
         long lo, hi, len;
-        if (m->in_filter == MACHINE_IN_ANALOG) { // what has been: a filter that rings after, never before
+        if (filter == MACHINE_IN_ANALOG) { // what has been: a filter that rings after, never before
             len = MACHINE_ANALOG_LEN * MACHINE_PER;
             hi = (long)floor(t), lo = (long)ceil(t - MACHINE_ANALOG_LEN / scale);
         } else {

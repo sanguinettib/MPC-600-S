@@ -11580,6 +11580,22 @@ static void test_reader(void) {
         }
         CHECK(fold[MACHINE_IN_OFF] > 0.1 && 20 * log10(fold[MACHINE_IN_CLEAN] / keep[MACHINE_IN_CLEAN]) < -70);
         CHECK(20 * log10(fold[MACHINE_IN_ANALOG] / keep[MACHINE_IN_ANALOG]) < -25 && keep[MACHINE_IN_CLEAN] > 0.2 && keep[MACHINE_IN_ANALOG] > 0.2);
+        // A sound below the machine's rate (10 kHz stored at 26.04 kHz, on a 40 kHz machine) is put
+        // back together cleanly whatever the In Filter: its image at 16.04 kHz is not let through.
+        for (int f = 0; f < MACHINE_INS; f++) {
+            struct sample *lo = sine_rate(10000, 26040, 26040 * 2);
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 40000, 16);
+            engine_set_machine(&e, f, 0, 0, 0);
+            struct pad_params q = params(lo->frames);
+            engine_note_on(&e, 0, 127, lo, &q);
+            free(render_long(2048));
+            float *o = render_long(N);
+            CHECK(20 * log10(level_at(o, N, 16040) / level_at(o, N, 10000)) < -70 && level_at(o, N, 10000) > 0.4);
+            free(o);
+            engine_init(&e);
+            sample_free(lo);
+        }
         // The fast way of working a sample out is the plain way: every sample, both filters, mono and stereo.
         struct sample *st = sample_new(3000, 2, 44100);
         for (int i = 0; i < 6000; i++) st->data[i] = (float)((i * 7919) % 2000 - 1000) / 1000.0f;

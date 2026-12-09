@@ -827,10 +827,10 @@ static double synth_pitch(struct voice *v, int bend, int mod, int frames, float 
 // The machine's input filter as rows of weights for one pair of rates (engine.h): made when a
 // pair is first met (a few thousand table reads, on the thread rendering), kept for the
 // ENGINE_BANKS pairs last met.
-static const struct machine_bank *bank_for(struct engine *e, int rate) {
+static const struct machine_bank *bank_for(struct engine *e, int rate, int filter) {
     struct machine_bank *banks = e->mach.banks, *b = 0, *old = &banks[0];
     for (int i = 0; i < ENGINE_BANKS; i++) {
-        if (banks[i].rate == rate && banks[i].clock_hz == e->mach.m.clock_hz && banks[i].in_filter == e->mach.m.in_filter) b = &banks[i];
+        if (banks[i].rate == rate && banks[i].clock_hz == e->mach.m.clock_hz && banks[i].in_filter == filter) b = &banks[i];
         if (banks[i].used < old->used) old = &banks[i];
     }
     if (b) {
@@ -838,13 +838,13 @@ static const struct machine_bank *bank_for(struct engine *e, int rate) {
         return b;
     }
     double per = (double)rate / e->mach.m.clock_hz, scale = per > 1 ? 1 / per : 1;
-    int analog = e->mach.m.in_filter == MACHINE_IN_ANALOG;
+    int analog = filter == MACHINE_IN_ANALOG;
     int reach = (int)ceil((analog ? MACHINE_ANALOG_LEN : MACHINE_CROSSINGS) / scale);
     int taps = analog ? reach : 2 * reach;
     if (taps > ENGINE_BANK_TAPS) return 0; // a sound far above the machine's rate: the plain way
     if (old->block == e->now + 1) return 0; // every one is in use in this block: the plain way, not a bank made over and over
     b = old;
-    b->rate = rate, b->clock_hz = e->mach.m.clock_hz, b->in_filter = e->mach.m.in_filter, b->taps = taps, b->before = reach - 1;
+    b->rate = rate, b->clock_hz = e->mach.m.clock_hz, b->in_filter = filter, b->taps = taps, b->before = reach - 1;
     b->used = ++e->mach.bank_clock, b->block = e->now + 1;
     const float *tab = analog ? machine_analog : machine_clean;
     long len = (long)(analog ? MACHINE_ANALOG_LEN : MACHINE_CROSSINGS) * MACHINE_PER;
@@ -863,7 +863,8 @@ static const struct machine_bank *bank_for(struct engine *e, int rate) {
 // filter (or they cannot be had): once for a block of a voice.
 static const struct machine_bank *machine_bank_of(struct engine *e, int rate) {
     const struct machine *m = &e->mach.m;
-    return rate == m->clock_hz || m->in_filter == MACHINE_IN_OFF ? 0 : bank_for(e, rate);
+    int filter = machine_filter_for(m, rate);
+    return rate == m->clock_hz || filter == MACHINE_IN_OFF ? 0 : bank_for(e, rate, filter);
 }
 
 // Sample k of the sound as the machine holds it (reader.h's machine_fetch, the fast way where it can be).
