@@ -183,7 +183,7 @@ static double reader_block_us(int mode, int clock, int in_filter, int semi) {
     static struct engine w;
     engine_init(&w);
     engine_set_reader(&w, mode, clock, 12);
-    engine_set_machine(&w, in_filter, 0, 1, 0, 0, 0);
+    engine_set_machine(&w, in_filter, 0, 1, 0, 0, 0, 0);
     struct sample *snd = sample_new(44100 * 4, 2, 44100);
     for (int i = 0; i < snd->frames * 2; i++) snd->data[i] = (float)((i * 7919) % 2000 - 1000) / 4000.0f;
     struct pad_params p = params(snd->frames);
@@ -10001,7 +10001,7 @@ static void test_prefs(const char *shot_dir) {
         prefs_load_line(&os, line);
         CHECK(os.machine_in == MACHINE_IN_OFF && os.machine_noise == 60 && os.machine_out == 0 && os.machine_compand == 1);
         os.machine_in = MACHINE_IN_ANALOG, os.machine_noise = 76, os.machine_out = 1, os.machine_compand = 0;
-        for (int i = 0; i < 10; i++) *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
+        for (int i = 0; i < 11; i++) *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
         os.reader = READER_VARIABLE;
         prefs_load_line(&os, line);
         CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
@@ -10102,6 +10102,26 @@ static void test_prefs(const char *shot_dir) {
             prefs_load_line(&os, l3);
             CHECK(os.machine_emph == 0);
             os.machine_emph = 1;
+        }
+        { // Pitch: STEPPED for the SP, SMOOTH for the MPC; kept with the settings
+            os.reader = READER_FIXED, os.cursor_prefs = 24;
+            in = blank(), in.encoder = -100;
+            frame(&in), frame(&in);
+            in.encoder = 1;
+            frame(&in);
+            CHECK(os.reader_clock == 26040 && os.machine_interp == 0); // SP 12-BIT
+            frame(&in);
+            CHECK(os.reader_clock == 40000 && os.machine_interp == 1 && atomic_load(&e.machine_interp) == 1); // MPC 12-BIT
+            os.cursor_prefs = 35;
+            in = blank(), in.encoder = -1;
+            frame(&in);
+            CHECK(os.machine_interp == 0 && atomic_load(&e.machine_interp) == 0);
+            char l4[256];
+            prefs_save_line(&os, l4, sizeof l4);
+            os.machine_interp = 1;
+            prefs_load_line(&os, l4);
+            CHECK(os.machine_interp == 0);
+            os.machine_interp = 1;
         }
         // Out Noise: OFF, then -96 dB up; a machine with one field set by hand is CUSTOM
         os.reader = READER_FIXED, os.cursor_prefs = 24;
@@ -11661,7 +11681,7 @@ static void test_reader(void) {
         for (int f = 0; f < MACHINE_INS; f++) {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_machine(&e, f, 0, 0, 0, 0, 0);
+            engine_set_machine(&e, f, 0, 0, 0, 0, 0, 0);
             engine_note_on(&e, 0, 127, s, &p);
             free(render_long(2048));
             float *o = render_long(N);
@@ -11676,7 +11696,7 @@ static void test_reader(void) {
             struct sample *lo = sine_rate(10000, 26040, 26040 * 2);
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 40000, 16);
-            engine_set_machine(&e, f, 0, 0, 0, 0, 0);
+            engine_set_machine(&e, f, 0, 0, 0, 0, 0, 0);
             struct pad_params q = params(lo->frames);
             engine_note_on(&e, 0, 127, lo, &q);
             free(render_long(2048));
@@ -11692,7 +11712,7 @@ static void test_reader(void) {
             struct sample *bd = sine_rate(55, 44100, 44100 * 2);
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 40000, 16);
-            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, 1, 0, 0, 0);
+            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, 1, 0, 0, 0, 0);
             struct pad_params q = params(bd->frames);
             engine_note_on(&e, 0, 127, bd, &q);
             free(render_long(4096));
@@ -11712,11 +11732,11 @@ static void test_reader(void) {
         for (int f = 0; f < 2; f++) {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 26040, 16);
-            engine_set_machine(&e, f, 0, 0, 0, 0, 0);
+            engine_set_machine(&e, f, 0, 0, 0, 0, 0, 0);
             struct pad_params q = params(3000);
             engine_note_on(&e, 0, 127, st, &q);
             render(1); // the machine is set for the block
-            struct machine m = {26040, 16, f, 0, 0, 0};
+            struct machine m = {26040, 16, f, 0, 0, 0, 0};
             for (long k = 0; k < 1771; k++) {
                 float a[2], b[2];
                 engine_test_machine_sample(&e, st, k, &a[0], &a[1]);
@@ -11738,7 +11758,7 @@ static void test_reader(void) {
                         struct sample *t = sine_rate(hi ? 8000 : 300, rt ? 44100 : 40000, 80000);
                         engine_init(&e);
                         engine_set_reader(&e, READER_FIXED, 40000, 16);
-                        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, em);
+                        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, em, 0);
                         struct pad_params q = params(t->frames);
                         engine_note_on(&e, 0, 127, t, &q);
                         free(render_long(4096));
@@ -11752,7 +11772,7 @@ static void test_reader(void) {
                 for (int semi = 0; semi >= -1; semi--) {
                     engine_init(&e);
                     engine_set_reader(&e, READER_FIXED, 40000, semi ? 16 : 12);
-                    engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, em);
+                    engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, em, 0);
                     struct pad_params q = params(t->frames);
                     q.semi = semi;
                     engine_note_on(&e, 0, 127, t, &q);
@@ -11778,12 +11798,46 @@ static void test_reader(void) {
             double d0 = 20 * log10(spur[1][0] / spur[0][0]), d1 = 20 * log10(spur[1][1] / spur[0][1]);
             CHECK(d0 < -1.0 && d0 > -3.0 && d1 < -3.5 && d1 > -6.5);
         }
+        // Pitch SMOOTH (the MPC60, the 16-bit machines): a straight line between two stored samples.
+        // A low note a semitone down has the stepping's tones near 2.2 kHz with STEPPED (57 dB under
+        // it) and nothing to speak of with SMOOTH, as recordings of an MPC60 show; at its own pitch
+        // the two are one and the same.
+        {
+            struct sample *t = sine_rate(55, 40000, 80000);
+            double spur[2] = {0, 0}, tone[2];
+            float *root[2];
+            for (int sm = 0; sm < 2; sm++) {
+                for (int semi = 0; semi >= -1; semi--) {
+                    engine_init(&e);
+                    engine_set_reader(&e, READER_FIXED, 40000, 16);
+                    engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, 0, sm);
+                    struct pad_params q = params(t->frames);
+                    q.semi = semi;
+                    engine_note_on(&e, 0, 127, t, &q);
+                    free(render_long(4096));
+                    float *o = render_long(N);
+                    if (!semi) {
+                        root[sm] = o;
+                        continue;
+                    }
+                    tone[sm] = level_at(o, N, 55 * pow(2, -1 / 12.0));
+                    for (double hz = 2000; hz < 2500; hz += 2) spur[sm] = fmax(spur[sm], level_at(o, N, hz));
+                    free(o);
+                }
+            }
+            CHECK(20 * log10(spur[0] / tone[0]) > -62 && 20 * log10(spur[0] / tone[0]) < -52);
+            CHECK(20 * log10(spur[1] / tone[1]) < -95 && tone[1] > 0.3);
+            CHECK(memcmp(root[0], root[1], N * sizeof(float)) == 0);
+            free(root[0]), free(root[1]);
+            engine_init(&e);
+            sample_free(t);
+        }
         // Out Noise: the machine's outputs hiss with nothing playing, at the level set whether the
         // Out Filter is in or not, each side its own; and only with Reader FIXED.
         for (int filt = 0; filt < 2; filt++) {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 26040, 12);
-            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, filt, 0, 60, 0);
+            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, filt, 0, 60, 0, 0);
             render(128);
             double sl = 0, sr = 0, slr = 0, hi = 0;
             float *o = malloc(N * sizeof *o);
@@ -11807,7 +11861,7 @@ static void test_reader(void) {
             for (int i = 0; i < 256; i++) peak = fmaxf(peak, fabsf(block[i]));
             CHECK(peak == 0); // not FIXED: none
             engine_set_reader(&e, READER_FIXED, 26040, 12);
-            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, filt, 0, 0, 0);
+            engine_set_machine(&e, MACHINE_IN_ANALOG, 0, filt, 0, 0, 0, 0);
             render(128), render(128);
             for (int i = 0; i < 256; i++) peak = fmaxf(peak, fabsf(block[i]));
             CHECK(peak == 0); // OFF: none
@@ -11817,7 +11871,7 @@ static void test_reader(void) {
         // every sample the machine holds is on one of 256 steps; at 16 they are not.
         engine_init(&e);
         engine_set_reader(&e, READER_FIXED, 24000, 8);
-        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, 0);
+        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, 0, 0);
         engine_note_on(&e, 0, 127, s, &p);
         render(128);
         int on_steps = 1, fine = 0;
@@ -11839,7 +11893,7 @@ static void test_reader(void) {
         {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, 0);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, 0, 0);
             struct sample *dc = sample_new(2000, 1, 24000);
             for (int i = 0; i < 2000; i++) dc->data[i] = 0.3f; // not on a 4-bit... an 8-bit step
             struct pad_params q = params(2000);
@@ -11859,7 +11913,7 @@ static void test_reader(void) {
             static struct engine other;
             engine_init(&other);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_machine(&e, MACHINE_IN_OFF, 70, 1, 1, 0, 0);
+            engine_set_machine(&e, MACHINE_IN_OFF, 70, 1, 1, 0, 0, 0);
             engine_copy_reader(&other, &e);
             CHECK(atomic_load(&other.reader) == READER_FIXED && atomic_load(&other.reader_clock) == 24000 && atomic_load(&other.reader_bits) == 16 &&
                   atomic_load(&other.machine_in) == MACHINE_IN_OFF && atomic_load(&other.machine_noise) == 70 && atomic_load(&other.machine_out) == 1 &&
@@ -11880,7 +11934,7 @@ static void test_reader(void) {
         // plays), and ahead of the rounding, where it dithers: a tone smaller than half a step is
         // lost to 12 bits without it and comes through, in hiss, with it.
         {
-            struct machine m = {24000, 12, MACHINE_IN_CLEAN, 0, powf(10, -72 / 20.0f), 0};
+            struct machine m = {24000, 12, MACHINE_IN_CLEAN, 0, powf(10, -72 / 20.0f), 0, 0};
             float l, r, l2, r2;
             double sq = 0;
             for (long k = 0; k < 20000; k++) {
@@ -11907,7 +11961,7 @@ static void test_reader(void) {
         // 8 bits companded: 256 words on a curve. A quiet sound keeps far finer steps than 8 even
         // bits give it (as fine as 12 near silence), a loud one coarser; full scale stays full scale.
         {
-            struct machine c = {24000, 8, MACHINE_IN_CLEAN, 1, 0, 0}, lin = {24000, 8, MACHINE_IN_CLEAN, 0, 0, 0};
+            struct machine c = {24000, 8, MACHINE_IN_CLEAN, 1, 0, 0, 0}, lin = {24000, 8, MACHINE_IN_CLEAN, 0, 0, 0, 0};
             float quiet = 0.004f, loud = 0.8f;
             CHECK(fabsf(machine_word(&c, quiet, 0, 0, 1) - quiet) < 0.0002f && machine_word(&lin, quiet, 0, 0, 1) != quiet &&
                   fabsf(machine_word(&lin, quiet, 0, 0, 1) - quiet) > 0.003f);
@@ -11929,7 +11983,7 @@ static void test_reader(void) {
         for (int on = 0; on < 2; on++) {
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 16000, 16);
-            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, on, 0, 0, 0);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, on, 0, 0, 0, 0);
             p.pan = 0;
             engine_note_on(&e, 0, 127, s, &p);
             free(render_long(2048));
@@ -11944,7 +11998,7 @@ static void test_reader(void) {
             struct sample *tn = sine_rate(5000, 24000, 24000 * 3);
             engine_init(&e);
             engine_set_reader(&e, READER_FIXED, 24000, 16);
-            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 1, 0, 0, 0);
+            engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 1, 0, 0, 0, 0);
             struct pad_params q = params(tn->frames);
             q.semi = -3;
             engine_note_on(&e, 0, 127, tn, &q);
@@ -11963,7 +12017,7 @@ static void test_reader(void) {
         // and the output repeats exactly every 1000 or 1002 frames (the clock's edge every other frame).
         engine_init(&e);
         engine_set_reader(&e, READER_FIXED, 22050, 16);
-        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, 0);
+        engine_set_machine(&e, MACHINE_IN_CLEAN, 0, 0, 0, 0, 0, 0);
         struct pad_params lp = params(3000);
         lp.loop_on = 1, lp.loop = 1999, lp.gate = 1;
         engine_note_on(&e, 0, 127, st, &lp);

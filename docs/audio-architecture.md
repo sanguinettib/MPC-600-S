@@ -58,6 +58,13 @@ stored sound (as loaded or recorded, any rate, never modified)
 Presets (figures typical of the kind of machine; none is a measurement, and the noise levels in
 particular are estimates to be tuned by ear):
 
+Pitch (`machine.interp`): STEPPED reads the nearest machine sample; SMOOTH a straight line between
+two (one extra sample remembered per voice). MAME's L4003 reads the nearest sample, but recordings
+of a real MPC60 (Samples From Mars, free pack: an 808 bass drum at three hardware pitches, a 909 tom
+at two, partials scaling together) show no stepping tones: none within about 80 dB of the fundamental,
+where nearest-sample reading gives -57 dB. So the MPC preset is SMOOTH. The same recordings' noise
+floor falls about 15 to 20 dB from 1 kHz to the top, as the emphasis cut would shape it.
+
 Emphasis (`machine.emph`, MPC 12-BIT only) is the MPC60's pre-emphasis pair. The cut is the one-pole
 filter MAME's L4003 emulation runs on every sample of a voice (`MACHINE_DE_*` in reader.h; from the
 MPC3000's code for importing MPC60 sounds), applied per voice on each clock edge, after the pitch
@@ -71,12 +78,12 @@ Out Noise (`machine_hiss` in engine.c) is the machine's output stage: white nois
 made ahead of the Out Filter and added to the mix at the end of `engine_render`, whatever plays. It
 does not depend on velocity (In Noise does: it is in the stored sample) and is heard in silence.
 
-| Preset | Clock | Bits | In Filter | In Noise | Out Filter | Out Noise | Emphasis |
-|---|---|---|---|---|---|---|---|
-| EARLY 8-BIT | 27.5 kHz | 8 COMP | ANALOG | -66 dB | ON | -68 dB | OFF |
-| SP 12-BIT | 26.04 kHz | 12 | ANALOG | -72 dB | OFF | -74 dB | OFF |
-| MPC 12-BIT (default) | 40 kHz | 12 | ANALOG | -76 dB | ON | -84 dB | ON |
-| LATE 16-BIT | 44.1 kHz | 16 | CLEAN | -90 dB | ON (nothing to do at this clock) | -94 dB | OFF |
+| Preset | Clock | Bits | In Filter | In Noise | Out Filter | Out Noise | Emphasis | Pitch |
+|---|---|---|---|---|---|---|---|---|
+| EARLY 8-BIT | 27.5 kHz | 8 COMP | ANALOG | -66 dB | ON | -68 dB | OFF | STEPPED |
+| SP 12-BIT | 26.04 kHz | 12 | ANALOG | -72 dB | OFF | -74 dB | OFF | STEPPED |
+| MPC 12-BIT (default) | 40 kHz | 12 | ANALOG | -76 dB | ON | -84 dB | ON | SMOOTH |
+| LATE 16-BIT | 44.1 kHz | 16 | CLEAN | -90 dB | ON (nothing to do at this clock) | -94 dB | OFF | SMOOTH |
 
 A SMOOTH (interpolating) pitch was built and removed (2026-12-09): the stepped pitch is what these
 machines did, and its aliasing is part of the sound.

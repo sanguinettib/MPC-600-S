@@ -36,6 +36,8 @@ struct reader {
     float held[2]; // what the DAC holds now
     long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), and its value
     float memo[2];
+    long memo2_k;  // a machine that interpolates: the sample after it, likewise
+    float memo2[2];
     float de[2]; // FIXED, a machine with emphasis: the playback cut's state, each side
     unsigned memo_gen; // the machine it was worked out for (the engine counts its changes)
     float ring[2][READER_TAPS * 2]; // each step's part still to come, by output sample, from head on
@@ -91,6 +93,7 @@ struct machine {
     int clock_hz, bits, in_filter;
     int compand;  // 8 bits on a curve (mu-law, 255): small steps for quiet sound, large for loud, as the 8-bit machines' converters
     float noise;  // the noise of what is ahead of the converter, RMS, full scale 1 (0: none)
+    int interp; // pitch: 0 the nearest stored sample (stepped), 1 a straight line between two (the MPC60, the 16-bit machines)
     int emph; // emphasis: treble raised ahead of the converter (MACHINE_PRE), cut again as each voice plays (MACHINE_DE_*)
 };
 

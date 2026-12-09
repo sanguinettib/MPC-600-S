@@ -428,7 +428,7 @@ void os_init(struct os *s, struct engine *e) {
     s->auto_root = 1;
     s->button_lights = BUTTON_RED, s->pad_lights = PAD_LIGHT_OFF, s->screen_scheme = SCREEN_MPC3000;
     s->pads_lit = 1; // whatever the stock app left lit goes dark on the first frame
-    s->reader = READER_NATIVE, s->reader_clock = 40000, s->reader_bits = 12, s->machine_in = MACHINE_IN_ANALOG, s->machine_noise = 76, s->machine_out = 1, s->machine_hiss = 84, s->machine_emph = 1;
+    s->reader = READER_NATIVE, s->reader_clock = 40000, s->reader_bits = 12, s->machine_in = MACHINE_IN_ANALOG, s->machine_noise = 76, s->machine_out = 1, s->machine_hiss = 84, s->machine_emph = 1, s->machine_interp = 1;
     s->backlight = PANEL_BACKLIGHT_LEVELS;
     s->pads_have = 0xffff, s->pads_sel = -1, s->pad_bright = PAD_BRIGHT_LEVELS;
     s->start_bpm10 = 1200, s->start_bars = 2, s->start_tc = TC_16, s->start_swing = 50;

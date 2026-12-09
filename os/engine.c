@@ -98,7 +98,8 @@ void engine_set_reader(struct engine *e, int mode, int clock_hz, int bits) {
     if (mode >= 0 && mode < READER_MODES) atomic_store_explicit(&e->reader, mode, memory_order_relaxed);
 }
 
-void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand, int hiss_db, int emph) {
+void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand, int hiss_db, int emph, int interp) {
+    atomic_store_explicit(&e->machine_interp, interp != 0, memory_order_relaxed);
     atomic_store_explicit(&e->machine_emph, emph != 0, memory_order_relaxed);
     if (hiss_db == 0 || (hiss_db >= MACHINE_NOISE_MIN && hiss_db <= MACHINE_NOISE_MAX)) atomic_store_explicit(&e->machine_hiss, hiss_db, memory_order_relaxed);
     if (in_filter >= 0 && in_filter < MACHINE_INS) atomic_store_explicit(&e->machine_in, in_filter, memory_order_relaxed);
@@ -110,7 +111,8 @@ void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_f
 void engine_copy_reader(struct engine *to, const struct engine *from) {
     engine_set_reader(to, atomic_load(&from->reader), atomic_load(&from->reader_clock), atomic_load(&from->reader_bits));
     engine_set_machine(to, atomic_load(&from->machine_in), atomic_load(&from->machine_noise), atomic_load(&from->machine_out), atomic_load(&from->machine_compand),
-                       atomic_load(&from->machine_hiss), atomic_load(&from->machine_emph));
+                       atomic_load(&from->machine_hiss), atomic_load(&from->machine_emph),
+                       atomic_load(&from->machine_interp));
 }
 
 void engine_set_click(struct engine *e, int accent, const struct sample *s) {
@@ -897,7 +899,8 @@ void engine_test_machine_sample(struct engine *e, const struct sample *s, long k
 // two sections (four poles, Butterworth, 3 dB down at 0.45 of its clock).
 static void machine_now(struct engine *e) {
     struct machine m = {atomic_load_explicit(&e->reader_clock, memory_order_relaxed), atomic_load_explicit(&e->reader_bits, memory_order_relaxed),
-                        atomic_load_explicit(&e->machine_in, memory_order_relaxed), atomic_load_explicit(&e->machine_compand, memory_order_relaxed), 0, 0};
+                        atomic_load_explicit(&e->machine_in, memory_order_relaxed), atomic_load_explicit(&e->machine_compand, memory_order_relaxed), 0, 0, 0};
+    m.interp = atomic_load_explicit(&e->machine_interp, memory_order_relaxed);
     m.emph = atomic_load_explicit(&e->machine_emph, memory_order_relaxed);
     int noise_db = atomic_load_explicit(&e->machine_noise, memory_order_relaxed);
     m.noise = noise_db ? powf(10.0f, (float)-noise_db / 20.0f) : 0;
@@ -1074,10 +1077,23 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                         float ml, mr;
                         long mk = (long)(v->pos / mper + 1e-4);
                         if (rd->memo_k != mk + 1 || rd->memo_gen != e->mach.gen) { // pitched down the same one is asked for again and again
-                            machine_sample(&e->mach.m, mbank, s, mk, &rd->memo[0], &rd->memo[1]);
+                            if (e->mach.m.interp && rd->memo2_k == mk + 1 && rd->memo_gen == e->mach.gen) rd->memo[0] = rd->memo2[0], rd->memo[1] = rd->memo2[1];
+                            else machine_sample(&e->mach.m, mbank, s, mk, &rd->memo[0], &rd->memo[1]);
+                            if (rd->memo_gen != e->mach.gen) rd->memo2_k = 0;
                             rd->memo_k = mk + 1, rd->memo_gen = e->mach.gen;
                         }
                         ml = rd->memo[0], mr = rd->memo[1];
+                        if (e->mach.m.interp) { // between this sample and the next, by how far the position is past it
+                            double at = v->pos / mper - (double)mk; // (at its own pitch: nothing, to the last bit)
+                            float f = at <= 1e-6 ? 0 : at >= 1 ? 1 : (float)at;
+                            long nk = (double)(mk + 1) * mper < end ? mk + 1 : mk; // (the last one: held)
+                            if (rd->memo2_k != nk + 1 || rd->memo_gen != e->mach.gen) {
+                                if (nk == mk) rd->memo2[0] = ml, rd->memo2[1] = mr;
+                                else machine_sample(&e->mach.m, mbank, s, nk, &rd->memo2[0], &rd->memo2[1]);
+                                rd->memo2_k = nk + 1;
+                            }
+                            ml += f * (rd->memo2[0] - ml), mr += f * (rd->memo2[1] - mr);
+                        }
                         if (e->mach.m.emph) { // the cut, on each sample the voice's clock puts out
                             for (int x = 0; x <= (ch == 2); x++) {
                                 float in = x ? mr : ml, st = in + (float)MACHINE_DE_A * rd->de[x];
