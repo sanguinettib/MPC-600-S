@@ -72,14 +72,11 @@ table; the maximum take length (stage 5).
 
 ## Stage 1: the clocked reader (EMULATION at 44.1 kHz)
 
-**Status: first part done 2026-12-09** (branch `vintage-audio`). In: `os/reader.c`, `os/reader.h`
-(band-limited step, 32 taps, 128 interpolated phases), the VARIABLE and FIXED clocks in
-`render_voice`, the shared fixed clock, the drain at a sound's end, a global Reader and Clock
-setting on Additional Settings 4, host tests (fold-back from about -30 dBc to under -110 dBc).
-Still to do: the machine model per program (items 4, 5: for now one global setting), the latency
-alignment of native voices and the click (item 3: clocked notes are 16 samples late), the
-reconstruction filter, and the device benchmark that sets the pitch cap (now 8 edges a sample).
-The test "output equals input at root pitch" was wrong: a held DAC has its droop, by design.
+**Status: done 2026-12-09, differently from the plan below** (branch `vintage-audio`); see
+architecture section 1A, which is the description to trust. Built: the band-limited reader
+(VARIABLE, FIXED), and FIXED as a complete machine computed while playing (input filter, noise,
+bits, clock, pitch, output filter, presets), per-engine state, bounce parity, click alignment.
+Not built, on purpose: a per-program machine (items 4, 5). Open: device CPU measurement.
 
 **Goal:** remove the fold-back tones. Architecture section 5.
 

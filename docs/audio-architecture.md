@@ -1,7 +1,9 @@
 # Audio architecture: machine rate, clock emulation, conversion and bit depth
 
-Status: proposal, revised after review (2026-12-09). Target: a personal build on MPC Sample stock
-firmware 1.3. Companion: `audio-implementation-plan.md`. Review outcome: section 12.
+Status: EMULATION is built (branch `vintage-audio`) and described in section 1A, which replaces
+sections 5.3, 6 and 8 where they differ. MACHINE (the codec itself at a low rate) is still the
+proposal of sections 3, 4 and 9. Target: a personal build on MPC Sample stock firmware 1.3.
+Companion: `audio-implementation-plan.md`. Review outcome: section 12.
 
 ## 1. Goal
 
@@ -18,6 +20,103 @@ The present behaviour stays as a third profile, **STANDARD** (44.1 kHz), and is 
 
 Out of scope: per-voice hardware clocks (one DAC) and non-standard codec rates (the driver refuses
 them).
+
+## 1A. As built: the machine is a rendering stage
+
+Written 2026-12-09 after the first device tests, which showed two wrong turns: asking the user to
+convert sounds for the machine, then making hidden converted copies (slow, stale for previews, a
+second lifetime to manage). The rule that replaces both:
+
+> **A sound is never changed for the machine. The machine is how a sound is played.**
+
+One setting, **Reader**, chooses how every sound is played; with FIXED, one **Machine** describes
+the hardware being imitated. Nothing else has to be set, converted or kept in step.
+
+### The signal path of a note (FIXED)
+
+```
+stored sound (as loaded or recorded, any rate, never modified)
+   |  machine sample k = input filter at instant k/Fm  ->  + ADC noise  ->  round to Bits
+   |  (computed when the clock asks for it; a pure function of the sound and k)
+   v
+ clock edge at Fm (one clock for the engine)  ->  pitch: 4.12 step through k, STEPPED or SMOOTH
+   v
+ held value (the DAC)  ->  band-limited step onto the engine's 44.1 kHz grid   (os/reader.h)
+   v
+ Out Filter (4 poles at 0.45 Fm, per note)  ->  the note's own filter, envelope, pan, sends
+```
+
+| Stage | Setting | Choices | What it stands for |
+|---|---|---|---|
+| Input filter | In Filter | ANALOG, CLEAN, OFF | The anti-aliasing filter ahead of the ADC |
+| Converter | ADC Noise, Bits | OFF/ON, 8-16 | Its hiss and word length. Rounded at the sound's own level, before the note's volume, as a DAC ahead of a VCA |
+| Clock | Clock | 8.0-48.0 kHz | The machine's one sampling rate |
+| Pitch | Pitch | STEPPED, SMOOTH | Drop/repeat samples (MPC60, SP kind), or a line between two (later machines) |
+| Output | Out Filter | ON, OFF | The reconstruction filter; OFF leaves the hold's images |
+| All of it | Machine | six presets, or CUSTOM | One choice that sets the six fields above |
+
+Why computing machine sample k on demand is right, not merely convenient:
+
+- It gives exactly what a stored copy would (same k, same value, including the dropped and repeated
+  samples of pitching), so nothing about the emulation is lost.
+- There is nothing to make, so **every path that plays a sound is covered without knowing about
+  it**: pads, the sequencer, key maps, file preview while browsing, the take preview, warp and zone
+  auditions, effect printing. They all end in an engine voice.
+- The machine can change while notes sound, and the original is always what is saved.
+- Cost is bounded by the clock, not the pitch: Fm filter evaluations a second per note.
+
+### Where it lives
+
+| Piece | File |
+|---|---|
+| Band-limited step, clock edges, the plain machine sample (`machine_fetch`), the two inner loops (NEON) | `os/reader.h`, tables in `os/reader.c` |
+| Per-engine machine state and filter weights (`e->mach`), the fast machine sample, loop snapping, Out Filter | `os/engine.c` (`render_voice`, `machine_sample`, `machine_now`) |
+| Settings, presets, saving with the settings line | `os/prefs.c` (Additional Settings 4) |
+| A bounce uses the heard reader and machine | `os/disk.c` (`engine_copy_reader`) |
+| Takes kept whole while FIXED is set | `os/record.c` (`take_done`) |
+
+The machine state is owned by each engine because a bounce renders a second engine on another
+thread while the first plays. (The first version kept it in file-level variables; that was a race.)
+
+### The other two readers
+
+- **NATIVE**: unchanged, bit for bit. The default.
+- **VARIABLE**: a DAC clocked at the sound's rate times the pitch. Here the *sound's own* rate and
+  bits are the machine, so the record page's Rate and Bits keep their meaning (sample at 26 kHz,
+  12 bits, and it is played back by a 26 kHz clock that follows the pitch: the S-series way).
+
+### Recording
+
+- FIXED: a take is kept whole (44.1 kHz, 16 bits); the machine is applied when it plays. The record
+  page's Rate and Bits are ignored while FIXED is set.
+- The input gain knob is analog (measured, section 2.2), so the level into the "converter" is the
+  user's, as on hardware: a quiet take uses few bits.
+- Resample records the outputs, machine included, and the result is played through the machine
+  again. That is what resampling on the hardware does.
+
+### Measured
+
+Host (Apple M-series, relative to NATIVE, 32 stereo notes): VARIABLE 2.3x at pitch, 7.9x two octaves
+up; FIXED 4.3x (26 kHz ANALOG), 6.9x (40 kHz ANALOG), 6.2x (26 kHz CLEAN). NATIVE itself is very
+cheap (0.6 us a note a block here), so in absolute terms FIXED at 40 kHz is about half of what the
+whole worst-case engine with all effects costs. **Not yet measured on the device**: the CPU meter
+with 32 notes decides whether CLEAN needs fewer taps.
+
+ANALOG is an 8-pole Butterworth at 0.42 Fm: 12 dB down at Fm/2 and 27 dB at 0.6 Fm. It is a
+character filter, not a clean one; some of what is above half the clock folds back.
+
+### Known gaps (none hidden)
+
+| Gap | Consequence | Intended fix |
+|---|---|---|
+| The machine is a global setting, not saved in a project | A project reopens on whatever machine is set | Save Reader and Machine in the project file; decide after use |
+| No per-program reader | An S600 program cannot be VARIABLE while drums are FIXED | Deliberately not built: "one machine" is the point. Revisit only if wanted |
+| Edit > Convert to 44.1 kHz and "as it sounds" exports imitate NATIVE only | They do not sound like FIXED or VARIABLE | Render them through an engine voice (stage 3) |
+| Clocked notes are 16 samples (0.36 ms) late; the click is delayed to match, audio-track latency is not | A take sits 0.36 ms early against clocked notes | Add to the recorder's latency with stage 2 |
+| ANALOG is one generic filter | Not any particular machine's | A steeper elliptic model per preset |
+| Linear word lengths only | 8 bits is harsher than the companded 8-bit machines were | Companding as a Bits choice |
+| First note of a new rate pair builds its weights on the audio thread (about 0.2 ms) | Possible click at the smallest period | Build ahead when the setting changes |
+| `os/src.c` has no callers | The recorder's older converters are still in use | Stage 3 |
 
 ## 2. What we know
 
