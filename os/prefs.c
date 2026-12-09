@@ -35,8 +35,8 @@ static const struct machine_preset {
     const char *name;
     int clock, bits, in, noise, out, smooth;
 } MACHINES[] = {{"40K 12-BIT", 40000, 12, MACHINE_IN_ANALOG, 0, 1, 0}, {"26K 12-BIT RAW", 26040, 12, MACHINE_IN_ANALOG, 0, 0, 0},
-                {"30K 12-BIT SMTH", 30000, 12, MACHINE_IN_ANALOG, 0, 1, 1}, {"22K 8-BIT", 22050, 8, MACHINE_IN_ANALOG, 1, 1, 0},
-                {"32K 16-BIT SMTH", 32000, 16, MACHINE_IN_CLEAN, 0, 1, 1}, {"44K 16-BIT SMTH", 44100, 16, MACHINE_IN_CLEAN, 0, 0, 1}};
+                {"30K 12B SMOOTH", 30000, 12, MACHINE_IN_ANALOG, 0, 1, 1}, {"22K 8-BIT", 22050, 8, MACHINE_IN_ANALOG, 1, 1, 0},
+                {"32K 16B SMOOTH", 32000, 16, MACHINE_IN_CLEAN, 0, 1, 1}, {"44K 16B SMOOTH", 44100, 16, MACHINE_IN_CLEAN, 0, 0, 1}};
 #define NMACHINES ((int)(sizeof MACHINES / sizeof MACHINES[0]))
 
 static int machine_preset(const struct os *s) { // the one that is set, or -1
@@ -237,7 +237,7 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
                                      s->wheel_fields ? "FIELD" : "VALUE", READERS[s->reader], machine_preset(s) < 0 ? "CUSTOM" : MACHINES[machine_preset(s)].name, clock, mbits,
                                      INFILT[s->machine_in], s->machine_noise ? "ON" : "OFF", s->machine_out ? "ON" : "OFF", s->machine_smooth ? "SMOOTH" : "STEPPED", light, LIT[s->lit_pads]};
     const int rows[PF_FIELDS] = {3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 4, 12, 4, 5, 6, 7, 8, 9, 10, 11, 4, 8};
-    const int cols[PF_FIELDS] = {14, 14, 14, 7, 7, 14, 14, 12, 12, 12, 12, 10, 17, 14, 14, 14, 14, 14, 14, 11, 12, 13, 12, 8, 9, 9, 9, 11, 11, 12, 9, 10, 9};
+    const int cols[PF_FIELDS] = {14, 14, 14, 7, 7, 14, 14, 12, 12, 12, 12, 10, 17, 14, 14, 14, 14, 14, 14, 11, 12, 13, 12, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9};
     for (int i = first; i < first + count; i++) {
         lcd_text(u, 0, rows[i], labels[i]);
         snprintf(v, sizeof v, " %s ", values[i]);
