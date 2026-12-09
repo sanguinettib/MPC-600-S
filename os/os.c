@@ -430,6 +430,7 @@ void os_init(struct os *s, struct engine *e) {
     s->pads_lit = 1; // whatever the stock app left lit goes dark on the first frame
     s->reader = READER_NATIVE, s->reader_clock = 40000, s->reader_bits = 12;
     s->backlight = PANEL_BACKLIGHT_LEVELS;
+    s->pads_have = 0xffff;
     s->start_bpm10 = 1200, s->start_bars = 2, s->start_tc = TC_16, s->start_swing = 50;
     s->inst_gain = 12, s->inst_bright = 50, s->pad_threshold = 30, s->usb_out = 0, s->outs_daw = 1;
     s->usb_outs = 0, s->outs_by_track = 1, s->outs_keep = 1; // by track, to start
@@ -2406,6 +2407,26 @@ static int meter_mask(float peak) {
     return mask;
 }
 
+// The pads' bank is a bank of tracks (the mixer, Track Mute by track or sequence), not of sounds.
+static int bank_of_tracks(const struct os *s) {
+    return s->screen == OS_MIXER || (s->screen == OS_MUTE && s->mute_type != MUTE_PAD && s->mute_type != MUTE_PAD_SOLO);
+}
+
+// Lit Pads WITH SOUND: the pads of the bank shown that have a sound. Every pad counts where a
+// pad is not its own sound: a bank of tracks, a MIDI track (the pads play notes elsewhere) and
+// 16 Levels (every pad plays the one sound).
+static unsigned pads_with_sound(struct os *s) {
+    int type, channel;
+    active_track(s, &type, &channel);
+    if (s->lit_pads != LIT_PADS_SOUND || bank_of_tracks(s) || type == TRACK_MIDI || s->levels_on) return 0xffff;
+    unsigned have = 0;
+    for (int i = 0; i < 16; i++) {
+        int slot = s->bank * 16 + i;
+        if (slot < OS_PADS && s->pads[slot].s) have |= 1u << i;
+    }
+    return have;
+}
+
 static void update_lights(struct ui *u, struct os *s) {
     float pl = atomic_exchange_explicit(&s->engine->peak_l, 0.0f, memory_order_relaxed);
     float pr = atomic_exchange_explicit(&s->engine->peak_r, 0.0f, memory_order_relaxed);
@@ -2431,6 +2452,7 @@ static void update_lights(struct ui *u, struct os *s) {
     seq_lights(u, s);
     if (s->button_lights == BUTTON_OFF) // Button Lights OFF: every button dark
         for (int b = 0; b < IN_N; b++) ui_button_led(u, b, 0);
+    s->pads_have = pads_with_sound(s);
     prefs_pad_lights(s, u);
     if (atomic_load_explicit(&s->engine->voices, memory_order_relaxed) > 0 || s->meter_l > 0.01f || s->meter_r > 0.01f)
         ui_wake(u, 33);
@@ -3209,7 +3231,7 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
             }
         }
         if (input_down(in, IN_PAD_BANK)) { // the mixer's banks stop at G, track 99 (and Track Mute's tracks, sequences)
-            int tracks = s->screen == OS_MIXER || (s->screen == OS_MUTE && s->mute_type != MUTE_PAD && s->mute_type != MUTE_PAD_SOLO);
+            int tracks = bank_of_tracks(s);
             int banks = tracks ? (SEQ_TRACKS + 15) / 16 : OS_BANKS;
             s->bank = (s->bank + (in->shift ? banks - 1 : 1)) % banks;
         }

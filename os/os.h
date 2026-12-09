@@ -40,6 +40,7 @@ enum { BUTTON_RED, BUTTON_WHITE, BUTTON_PINK, BUTTON_OFF, BUTTON_LIGHTS };
 // Knob Mode (Additional Settings): how K1-K3 and the slider take over a value.
 enum { KNOB_CATCH, KNOB_JUMP, KNOB_SCALE, KNOB_MODES };
 enum { PAD_LIGHT_BLUE, PAD_LIGHT_RED, PAD_LIGHT_WHITE, PAD_LIGHT_OFF, PAD_LIGHTS };
+enum { LIT_PADS_ALL, LIT_PADS_SOUND, LIT_PADS }; // Lit Pads: every pad, or only those with a sound
 enum { MUTE_TRACK, MUTE_TRACK_SOLO, MUTE_PAD, MUTE_PAD_SOLO, MUTE_SEQUENCE, MUTE_TYPES };
 enum { LEVELS_VELOCITY, LEVELS_TUNE };
 enum { RLEN_SEQ, RLEN_DOUBLE, RLEN_MAX };
@@ -476,6 +477,8 @@ struct os {
     int rate_edit;                // SET's number being changed with the wheel (pushed in)
     int pad_level[16];            // how hard each pad is pressed now (0 up), for the pad lights
     int pads_lit;
+    int lit_pads;      // Additional Settings 5: LIT_PADS_*
+    unsigned pads_have; // a bit a pad of the bank shown: lit by Pad Lights (all, or those with a sound)
     // Save/Load (Shift + Pad 16).
     const char *data_dir;         // MPC600S on the card, or NULL (tests point it at a folder)
     int disk_mode, disk_type, disk_which, disk_cursor, disk_return, disk_pos, disk_file, disk_nfiles;

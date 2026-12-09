@@ -9,21 +9,24 @@
 
 static const char *const BUTTONS[BUTTON_LIGHTS] = {"RED", "WHITE", "PINK", "OFF"};
 static const char *const PADS[PAD_LIGHTS] = {"BLUE", "RED", "WHITE", "OFF"};
+static const char *const LIT[LIT_PADS] = {"ALL", "WITH SOUND"};
 static const char *const RES[SEQ_RES_COUNT] = {"MPC 3000", "MPC 2000", "SP12", "MPC60"};
 static const int PPQN[SEQ_RES_COUNT] = {96, 96, 24, 96};
 // The order the wheel shows them in (the MPC60 was added after the others were saved as numbers).
 static const char *const LOOP_CONV[LOOP_CONVS] = {"IMMEDIATE", "AFTER 1ST LOOP"};
 static const int RES_ORDER[SEQ_RES_COUNT] = {SEQ_RES_MPC3000, SEQ_RES_MPC60, SEQ_RES_MPC2000, SEQ_RES_SP1200};
 // Page 1: lights, pads, screen, timing and the Start sequencer values. Page 2: Live Loop
-// Conversion and the Start recording values. Page 3: USB Indiv Out and the wheel. Page 4: how sounds are read.
+// Conversion and the Start recording values. Page 3: USB Indiv Out and the wheel. Page 4: how sounds are read. Page 5: the display's light and which pads light.
 enum { PF_BUTTONS, PF_PADS, PF_THRESH, PF_SCREEN, PF_LAYOUT, PF_RES, PF_USBOUT, PF_BPM, PF_BARS, PF_TC, PF_SWING, // page 1
        PF_LOOPCONV, PF_AUTOROOT, PF_RATE, PF_BITS, PF_AA, PF_NORM, PF_THRU, PF_MODE, PF_KNOB, PF_MUTE, // page 2
        PF_OUTSDAW, PF_WHEEL, // page 3
-       PF_READER, PF_CLOCK, PF_MBITS, PF_FIELDS }; // page 4
+       PF_READER, PF_CLOCK, PF_MBITS, // page 4
+       PF_BACKLIGHT, PF_LITPADS, PF_FIELDS }; // page 5
 #define PF_PAGE2 PF_LOOPCONV
 #define PF_PAGE3 PF_OUTSDAW
 #define PF_PAGE4 PF_READER
-#define PF_PAGES 4
+#define PF_PAGE5 PF_BACKLIGHT
+#define PF_PAGES 5
 static const char *const READERS[READER_MODES] = {"NATIVE", "VARIABLE", "FIXED"};
 static const char *const MODES[REC_MODES] = {"STEREO", "MONO LFT", "MONO RGT", "MONO LR"};
 static const int BITS[] = {4, 8, 12, 16};
@@ -46,6 +49,7 @@ void prefs_apply(struct os *s) {
     if (s->set_pad_threshold) s->set_pad_threshold(s->pad_threshold);
     if (s->set_usb_out) s->set_usb_out(s->usb_out);
     if (s->set_led_style) s->set_led_style(s->led_style);
+    if (s->set_backlight) s->set_backlight(s->backlight);
     if (s->engine) engine_set_reader(s->engine, s->reader, s->reader_clock, s->reader_bits);
     lcd_set_scheme(s->screen_scheme);
     lcd_layout = s->layout;
@@ -120,6 +124,8 @@ static void change(struct os *s, int f, int d, int shift) {
     case PF_READER: s->reader = clampi(s->reader + d, 0, READER_MODES - 1); return;
     case PF_CLOCK: s->reader_clock = clampi(s->reader_clock + d * 100, READER_CLOCK_MIN, READER_CLOCK_MAX); return;
     case PF_MBITS: s->reader_bits = clampi(s->reader_bits + d, READER_BITS_MIN, 16); return;
+    case PF_BACKLIGHT: s->backlight = clampi(s->backlight + d, 1, PANEL_BACKLIGHT_LEVELS); return;
+    case PF_LITPADS: s->lit_pads = clampi(s->lit_pads + d, 0, LIT_PADS - 1); return;
     case PF_WHEEL: s->wheel_fields = d > 0; return; // VALUE (to start): SHIFT + turn moves the cursor; FIELD: the turn does
     case PF_MUTE: // NEXT NOTE (to start) or AT ONCE
         pthread_mutex_lock(&s->seq.lock);
@@ -131,14 +137,14 @@ static void change(struct os *s, int f, int d, int shift) {
     if (f >= PF_RATE) record_apply_start(s); // every recording page, now
 }
 
-// The page a field is on: 0 to 3 (Additional Settings, 2, 3, 4).
+// The page a field is on: 0 to 4 (Additional Settings, 2, 3, 4, 5).
 static int page_of(int f) {
-    return f >= PF_PAGE4 ? 3 : f >= PF_PAGE3 ? 2 : f >= PF_PAGE2 ? 1 : 0;
+    return f >= PF_PAGE5 ? 4 : f >= PF_PAGE4 ? 3 : f >= PF_PAGE3 ? 2 : f >= PF_PAGE2 ? 1 : 0;
 }
 
 void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
-    static const int FIRST[PF_PAGES] = {0, PF_PAGE2, PF_PAGE3, PF_PAGE4};
-    static const int COUNT[PF_PAGES] = {PF_PAGE2, PF_PAGE3 - PF_PAGE2, PF_PAGE4 - PF_PAGE3, PF_FIELDS - PF_PAGE4};
+    static const int FIRST[PF_PAGES] = {0, PF_PAGE2, PF_PAGE3, PF_PAGE4, PF_PAGE5};
+    static const int COUNT[PF_PAGES] = {PF_PAGE2, PF_PAGE3 - PF_PAGE2, PF_PAGE4 - PF_PAGE3, PF_PAGE5 - PF_PAGE4, PF_FIELDS - PF_PAGE5};
     int page = page_of(s->cursor_prefs);
     if (input_down(in, IN_B1)) { // <MIDI>: back to MIDI Settings
         s->screen = OS_MIDI;
@@ -169,16 +175,17 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     char v[32];
     lcd_text(u, 0, KEY_ROW, "<MIDI>");
-    static const char *const NEXT[PF_PAGES] = {"<Page 2>", "<Page 3>", "<Page 4>", "<Page 1>"};
+    static const char *const NEXT[PF_PAGES] = {"<Page 2>", "<Page 3>", "<Page 4>", "<Page 5>", "<Page 1>"};
     static const char *const TITLE[PF_PAGES] = {"Additional Settings", "Additional Settings 2", "Additional Settings 3",
-                                                "Additional Settings 4"};
+                                                "Additional Settings 4", "Additional Settings 5"};
     lcd_text(u, 18, KEY_ROW, NEXT[page]);
     lcd_rule(u, TITLE_ROW, TITLE[page]);
     const char *labels[PF_FIELDS] = {"Button Lights:", "Pad Lights:", "Pad Thresh:", "Screen:", "Layout:", "", "USB Audio Out:", "Start BPM:", "Start Bars:",
                                      "Start TC:", "Start Swing:", "Loop Conv:", "Root Auto-Detect:", "Sample Rate:", "Bit Rate:", "Anti-Aliasing:",
                                      "Normalize:", "Input Thru:", "Rec Mode:", "Knob Mode:", "Track Mute:",
-                                     "Outs to DAW:", "Wheel Turn:", "Reader:", "Clock:", "Bits:"};
-    char bpm[12], sw[8], bars[8], thresh[8], rate[16], bits[8], clock[12], mbits[8];
+                                     "Outs to DAW:", "Wheel Turn:", "Reader:", "Clock:", "Bits:", "Backlight:", "Lit Pads:"};
+    char bpm[12], sw[8], bars[8], thresh[8], rate[16], bits[8], clock[12], mbits[8], light[8];
+    snprintf(light, sizeof light, "%d", s->backlight);
     snprintf(mbits, sizeof mbits, "%d", s->reader_bits);
     snprintf(clock, sizeof clock, "%d.%d kHz", s->reader_clock / 1000, s->reader_clock % 1000 / 100);
     snprintf(thresh, sizeof thresh, "%d", s->pad_threshold);
@@ -195,9 +202,9 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
                                      s->start_aa ? "ON" : "OFF", s->start_norm ? "ON" : "OFF",
                                      s->start_thru ? "ALWAYS ON" : "OFF", MODES[s->start_mode], KNOB_NAMES[s->knob_mode],
                                      s->seq.mute_next ? "NEXT NOTE" : "AT ONCE", s->outs_daw ? "ON" : "OFF",
-                                     s->wheel_fields ? "FIELD" : "VALUE", READERS[s->reader], clock, mbits};
-    const int rows[PF_FIELDS] = {3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 4, 12, 4, 5, 6};
-    const int cols[PF_FIELDS] = {14, 14, 14, 7, 7, 14, 14, 12, 12, 12, 12, 10, 17, 14, 14, 14, 14, 14, 14, 11, 12, 13, 12, 8, 8, 8};
+                                     s->wheel_fields ? "FIELD" : "VALUE", READERS[s->reader], clock, mbits, light, LIT[s->lit_pads]};
+    const int rows[PF_FIELDS] = {3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 4, 12, 4, 5, 6, 4, 8};
+    const int cols[PF_FIELDS] = {14, 14, 14, 7, 7, 14, 14, 12, 12, 12, 12, 10, 17, 14, 14, 14, 14, 14, 14, 11, 12, 13, 12, 8, 8, 8, 10, 9};
     for (int i = first; i < first + count; i++) {
         lcd_text(u, 0, rows[i], labels[i]);
         snprintf(v, sizeof v, " %s ", values[i]);
@@ -210,6 +217,15 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
     } else if (page == 1) {
         lcd_rule(u, 5, "Recording Starts With");
         lcd_rule(u, 12, "Knobs, Slider and Mutes");
+    } else if (page == 4) {
+        lcd_rule(u, 3, "Display");
+        lcd_text(u, 0, 5, "1 (dim) to 6 (full).");
+        lcd_rule(u, 7, "Pads");
+        lcd_text(u, 0, 10, "WITH SOUND: Pad Lights");
+        lcd_text(u, 0, 11, "lights only the pads of");
+        lcd_text(u, 0, 12, "the bank that have a");
+        lcd_text(u, 0, 13, s->pad_lights == PAD_LIGHT_OFF ? "sound. (Pad Lights: OFF)" : "sound. ALL: every pad.");
+        lcd_rule(u, BOTTOM_ROW, 0);
     } else if (page == 3) {
         static const char *const ABOUT[READER_MODES][6] = {
             {"NATIVE: each sound held on", "the MPC 600 S's own clock,", "in MPC60 pitch steps.", "Tones not in the sound", "fold back when its rate is", "not the engine's."},
@@ -232,6 +248,7 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
 }
 
 // Each frame: the pads in their colour, dimmed while pressed (harder, dimmer); off once.
+// Lit Pads WITH SOUND: the others dark (s->pads_have, from the page's frame).
 void prefs_pad_lights(struct os *s, struct ui *u) {
     static const int RGB[PAD_LIGHTS][3] = {{40, 90, 127}, {127, 0, 0}, {127, 127, 127}, {0, 0, 0}}; // light blue, red, white
     if (s->pad_lights == PAD_LIGHT_OFF) {
@@ -246,15 +263,16 @@ void prefs_pad_lights(struct os *s, struct ui *u) {
     const int *c = RGB[s->pad_lights];
     for (int i = 0; i < 16; i++) {
         float k = s->pad_level[i] > 0 ? 1.0f - 0.65f * s->pad_level[i] / 127.0f : 1.0f;
+        if (!(s->pads_have >> i & 1)) k = 0; // no sound on it: dark
         ui_led(u, i, (int)(c[0] * k), (int)(c[1] * k), (int)(c[2] * k));
     }
 }
 
 void prefs_save_line(const struct os *s, char *b, size_t n) {
-    snprintf(b, n, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,1,%d,0,0,%d,%d,%d", s->button_lights, s->pad_lights, s->seq.res,
+    snprintf(b, n, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,1,%d,%d,%d,%d,%d,%d", s->button_lights, s->pad_lights, s->seq.res,
              s->screen_scheme, s->start_bpm10, s->start_tc, s->start_swing, s->start_bars, s->inst_gain, s->inst_bright,
              s->pad_threshold, s->loop_conv, s->start_rate, s->start_bits, s->start_aa, s->start_norm, s->start_thru, s->start_mode,
-             s->auto_root, s->knob_mode, s->usb_out, s->layout, s->usb_outs, s->outs_by_track, s->outs_keep, s->outs_layout, s->seq.mute_next, s->outs_daw, s->wheel_fields, s->reader, s->reader_clock, s->reader_bits); // the two 0s: places kept for other settings
+             s->auto_root, s->knob_mode, s->usb_out, s->layout, s->usb_outs, s->outs_by_track, s->outs_keep, s->outs_layout, s->seq.mute_next, s->outs_daw, s->wheel_fields, s->backlight, s->lit_pads, s->reader, s->reader_clock, s->reader_bits);
 }
 
 void prefs_load_line(struct os *s, const char *line) {
@@ -268,6 +286,8 @@ void prefs_load_line(struct os *s, const char *line) {
     if (got >= 29 && v[28] == 1) s->seq.mute_next = v[26] != 0;
     if (got >= 28) s->outs_daw = v[27] != 0;
     if (got >= 30) s->wheel_fields = v[29] != 0;
+    if (got >= 31 && v[30] >= 1 && v[30] <= PANEL_BACKLIGHT_LEVELS) s->backlight = v[30]; // anything else: as it is
+    if (got >= 32) s->lit_pads = clampi(v[31], 0, LIT_PADS - 1);
     if (got >= 35) s->reader_bits = clampi(v[34], READER_BITS_MIN, 16);
     if (got >= 34) s->reader = clampi(v[32], 0, READER_MODES - 1), s->reader_clock = clampi(v[33], READER_CLOCK_MIN, READER_CLOCK_MAX);
     if (got >= 26) s->outs_layout = v[25] != 0;

@@ -554,7 +554,11 @@ static const struct {
      "Rate and Bits. Pitched up it drops samples and aliases, pitched down it repeats them. "
      "Clocked notes come out a third of a millisecond late. The metronome is not changed.\f"
      "Page 5. Backlight: the light behind the display, 1 (dim) to 6 (full, to start). Kept with "
-     "the settings; the stock system gets its own brightness back when the MPC 600 S ends."},
+     "the settings; the stock system gets its own brightness back when the MPC 600 S ends. "
+     "Lit Pads: ALL (to start): Pad Lights lights every pad. WITH SOUND: only the pads "
+     "of the bank shown that have a sound, so the empty ones are dark. Where a pad is not its "
+     "own sound (a MIDI track, 16 Levels, the mixer's and Track Mute's banks of tracks) every "
+     "pad lights. Pad Lights (page 1) sets the colour; with it OFF no pad lights."},
     {OS_DISK, -1, "Save/Load",
      "SAVE, LOAD or EXPORT. Types: project (everything), program, sample, settings, autoload "
      "(loaded at power-on), FX chain (the input chain), arp pattern (a USER step pattern), "

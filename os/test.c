@@ -9753,6 +9753,11 @@ static void test_warp(const char *shot_dir) {
     for (int i = 0; i < 40; i++) render(128);
 }
 
+static int backlight_set;
+static void fake_backlight(int level) {
+    backlight_set = level;
+}
+
 static void test_prefs(const char *shot_dir) {
     seq_fresh();
     CHECK(os.button_lights == BUTTON_RED && os.pad_lights == PAD_LIGHT_OFF && os.led_style == 1 && lcd_bg == 0x408cfa);
@@ -9920,6 +9925,72 @@ static void test_prefs(const char *shot_dir) {
         CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
         os.reader = READER_NATIVE, os.reader_clock = 40000, os.cursor_prefs = 23;
         engine_set_reader(&e, READER_NATIVE, 40000, 12);
+    }
+    tap(IN_B3); // <Page 5>: Backlight, full to start
+    CHECK(os.cursor_prefs == 26 && os.backlight == PANEL_BACKLIGHT_LEVELS);
+    { struct input idle = blank(); frame(&idle); }
+    if (shot_dir) write_shot(shot_dir, "prefs5");
+    os.set_backlight = fake_backlight, backlight_set = -1;
+    in = blank(), in.encoder = -2;
+    frame(&in);
+    CHECK(os.backlight == PANEL_BACKLIGHT_LEVELS - 2 && backlight_set == os.backlight); // the panel told at once
+    in.encoder = -20; // never below 1: the display stays readable
+    frame(&in);
+    CHECK(os.backlight == 1 && backlight_set == 1);
+    {
+        char line[200];
+        os.backlight = 3;
+        prefs_save_line(&os, line, sizeof line);
+        os.backlight = 6, backlight_set = -1;
+        prefs_load_line(&os, line);
+        CHECK(os.backlight == 3 && backlight_set == 3); // kept with the settings, and set when they load
+        os.backlight = 5; // 0 is no level, and settings saved before there was a Backlight have none: as it is
+        prefs_load_line(&os, "0,0,0,0,1200,2,50,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0");
+        CHECK(os.backlight == 5);
+        prefs_load_line(&os, "0,0,0,0,1200,2,50,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0");
+        CHECK(os.backlight == 5);
+        prefs_load_line(&os, line); // (those lines set the rest too: back as it was)
+    }
+    os.backlight = PANEL_BACKLIGHT_LEVELS, os.set_backlight = 0;
+    // Levels onto the kernel's steps: 1 and the top map to its first and last, never to 0 (dark).
+    CHECK(panel_backlight_step(1, 6) == 1 && panel_backlight_step(6, 6) == 6 && panel_backlight_step(3, 6) == 3);
+    CHECK(panel_backlight_step(1, 255) == 1 && panel_backlight_step(6, 255) == 255 && panel_backlight_step(0, 6) == 1 &&
+          panel_backlight_step(9, 6) == 6 && panel_backlight_step(4, 1) == 1);
+    os.cursor_prefs = 27; // Lit Pads, ALL to start
+    CHECK(os.lit_pads == LIT_PADS_ALL);
+    {
+        int was = os.pad_lights, bank = os.bank;
+        os.pad_lights = PAD_LIGHT_WHITE, os.bank = 0;
+        memset(os.pad_level, 0, sizeof os.pad_level); // no pad held: full brightness
+        struct ui ua = {.px = px, .now_ms = 1000, .track_led = -1};
+        struct input none = blank();
+        os_frame(&ua, &none, &os);
+        CHECK(ua.nled == 16 && ua.led[0].r == 127 && ua.led[1].r == 127); // ALL: pad 1 (a sound) and pad 2 (none) alike
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(os.lit_pads == LIT_PADS_SOUND);
+        struct ui ub = {.px = px, .now_ms = 1000, .track_led = -1};
+        os_frame(&ub, &none, &os);
+        CHECK(os.pads[0].s && !os.pads[1].s && ub.nled == 16 && ub.led[0].r == 127 && ub.led[0].index == 0 &&
+              ub.led[1].r == 0 && ub.led[1].g == 0 && ub.led[1].b == 0); // WITH SOUND: the empty pad dark
+        os.bank = 1; // a bank with no sounds: every pad dark
+        struct ui uc = {.px = px, .now_ms = 1000, .track_led = -1};
+        os_frame(&uc, &none, &os);
+        CHECK(uc.led[0].r == 0 && uc.led[5].r == 0);
+        os.bank = 0, os.levels_on = 1; // 16 Levels: every pad plays the one sound, so every pad lights
+        struct ui ud = {.px = px, .now_ms = 1000, .track_led = -1};
+        os_frame(&ud, &none, &os);
+        CHECK(ud.led[1].r == 127);
+        os.levels_on = 0;
+        char line[200];
+        prefs_save_line(&os, line, sizeof line);
+        os.lit_pads = LIT_PADS_ALL;
+        prefs_load_line(&os, line);
+        CHECK(os.lit_pads == LIT_PADS_SOUND); // kept with the settings
+        in = blank(), in.encoder = -1;
+        frame(&in);
+        CHECK(os.lit_pads == LIT_PADS_ALL);
+        os.pad_lights = was, os.bank = bank;
     }
     tap(IN_B3); // <Page 1>
     CHECK(os.cursor_prefs == 0);
