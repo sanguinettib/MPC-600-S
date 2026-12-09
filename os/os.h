@@ -508,8 +508,8 @@ struct os {
     int led_style; // which colours of the two-colour button LEDs light: 0 both, 1 A, 2 B
     void (*set_led_style)(int style);
     int reader_bits;          // the FIXED machine's word length, READER_BITS_MIN..16
-    int machine_smooth;       // its pitch: 0 STEPPED, 1 SMOOTH
-    int machine_in, machine_noise, machine_out; // its input filter (MACHINE_IN_*), converter noise and output filter (0, 1)
+    int machine_compand;      // 8 bits on the mu-law curve (Bits reads 8 COMP)
+    int machine_in, machine_noise, machine_out; // its input filter (MACHINE_IN_*), noise (dB below full scale, 0 none) and output filter (0, 1)
     int reader, reader_clock; // Additional Settings 4: how sounds are read (READER_*), and the FIXED clock in Hz
     int backlight;                  // Additional Settings 5: the display's light, 1..PANEL_BACKLIGHT_LEVELS
     void (*set_backlight)(int level); // tells the panel, or NULL

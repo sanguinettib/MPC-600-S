@@ -98,20 +98,16 @@ void engine_set_reader(struct engine *e, int mode, int clock_hz, int bits) {
     if (mode >= 0 && mode < READER_MODES) atomic_store_explicit(&e->reader, mode, memory_order_relaxed);
 }
 
-void engine_set_machine(struct engine *e, int in_filter, int noise, int out_filter) {
+void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand) {
     if (in_filter >= 0 && in_filter < MACHINE_INS) atomic_store_explicit(&e->machine_in, in_filter, memory_order_relaxed);
-    atomic_store_explicit(&e->machine_noise, noise != 0, memory_order_relaxed);
+    if (noise_db == 0 || (noise_db >= MACHINE_NOISE_MIN && noise_db <= MACHINE_NOISE_MAX)) atomic_store_explicit(&e->machine_noise, noise_db, memory_order_relaxed);
     atomic_store_explicit(&e->machine_out, out_filter != 0, memory_order_relaxed);
+    atomic_store_explicit(&e->machine_compand, compand != 0, memory_order_relaxed);
 }
 
 void engine_copy_reader(struct engine *to, const struct engine *from) {
     engine_set_reader(to, atomic_load(&from->reader), atomic_load(&from->reader_clock), atomic_load(&from->reader_bits));
-    engine_set_machine(to, atomic_load(&from->machine_in), atomic_load(&from->machine_noise), atomic_load(&from->machine_out));
-    engine_set_machine_pitch(to, atomic_load(&from->machine_smooth));
-}
-
-void engine_set_machine_pitch(struct engine *e, int smooth) {
-    atomic_store_explicit(&e->machine_smooth, smooth != 0, memory_order_relaxed);
+    engine_set_machine(to, atomic_load(&from->machine_in), atomic_load(&from->machine_noise), atomic_load(&from->machine_out), atomic_load(&from->machine_compand));
 }
 
 void engine_set_click(struct engine *e, int accent, const struct sample *s) {
@@ -899,8 +895,9 @@ static void machine_now(struct engine *e) {
     e->mach.m.clock_hz = atomic_load_explicit(&e->reader_clock, memory_order_relaxed);
     e->mach.m.bits = atomic_load_explicit(&e->reader_bits, memory_order_relaxed);
     e->mach.m.in_filter = atomic_load_explicit(&e->machine_in, memory_order_relaxed);
-    e->mach.m.noise = atomic_load_explicit(&e->machine_noise, memory_order_relaxed);
-    e->mach.m.smooth = atomic_load_explicit(&e->machine_smooth, memory_order_relaxed);
+    int noise_db = atomic_load_explicit(&e->machine_noise, memory_order_relaxed);
+    e->mach.m.noise = noise_db ? powf(10.0f, (float)-noise_db / 20.0f) : 0;
+    e->mach.m.compand = atomic_load_explicit(&e->machine_compand, memory_order_relaxed);
     double fc = 0.45 * e->mach.m.clock_hz;
     e->mach.out = atomic_load_explicit(&e->machine_out, memory_order_relaxed) && fc < 0.45 * ENGINE_RATE;
     double k = tan(PI * fc / ENGINE_RATE);
@@ -1038,19 +1035,12 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                     }
                     if (rd->mode == READER_FIXED) { // the machine's sample there (4.12 steps are well over the 1e-4)
                         float ml, mr;
-                        double at = v->pos / mper + 1e-4;
-                        long mk = (long)at;
+                        long mk = (long)(v->pos / mper + 1e-4);
                         if (rd->memo_k != mk + 1) { // pitched down the same one is asked for again and again
-                            if (rd->memo_k == mk && rd->has_next) rd->memo[0] = rd->memo_next[0], rd->memo[1] = rd->memo_next[1];
-                            else machine_sample(&e->mach.m, mbank, s, mk, &rd->memo[0], &rd->memo[1]);
-                            rd->memo_k = mk + 1, rd->has_next = 0;
+                            machine_sample(&e->mach.m, mbank, s, mk, &rd->memo[0], &rd->memo[1]);
+                            rd->memo_k = mk + 1;
                         }
                         ml = rd->memo[0], mr = rd->memo[1];
-                        if (e->mach.m.smooth) { // a line to the next of the machine's samples
-                            if (!rd->has_next) machine_sample(&e->mach.m, mbank, s, mk + 1, &rd->memo_next[0], &rd->memo_next[1]), rd->has_next = 1;
-                            float f = (float)(at - (double)mk);
-                            ml += f * (rd->memo_next[0] - ml), mr += f * (rd->memo_next[1] - mr);
-                        }
                         reader_edge(rd, -rd->next, ml, mr, ch == 2);
                     } else {
                         int32_t i0 = (int32_t)v->pos;

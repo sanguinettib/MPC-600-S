@@ -35,9 +35,8 @@ struct reader {
     int ended;     // the sound is over: output samples still to come (the last step's tail)
     double next;   // output samples until the next edge (0 or less: due)
     float held[2]; // what the DAC holds now
-    long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), its value,
-    float memo[2], memo_next[2]; // and (has_next) the one after it, for SMOOTH pitch
-    int has_next;
+    long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), and its value
+    float memo[2];
     float ring[2][READER_TAPS * 2]; // each step's part still to come, by output sample, from head on
 };
 
@@ -49,8 +48,10 @@ extern float reader_step[READER_PHASES + 1][READER_TAPS]; // the band-limited st
 // itself when the clock asks for it. The same k always gives the same value, so it is exactly
 // what a stored copy would play, with nothing to make, keep or throw away, and the machine can
 // change while notes sound. A sample is the sound through the machine's input filter at that
-// instant, with (if set) its converter's noise, rounded to its bits.
+// instant, with its input stage's noise, as its converter's word.
 enum { MACHINE_IN_CLEAN, MACHINE_IN_ANALOG, MACHINE_IN_OFF, MACHINE_INS };
+#define MACHINE_NOISE_MIN 54 // the loudest noise, dB below full scale
+#define MACHINE_NOISE_MAX 96 // the quietest
 #define MACHINE_PER 256      // table points in one period of the lower rate
 #define MACHINE_CROSSINGS 24 // CLEAN: a windowed sinc, this many zero crossings a side
 #define MACHINE_ANALOG_LEN 16 // ANALOG: the filter's ringing, this many periods long
@@ -58,19 +59,33 @@ extern float machine_clean[MACHINE_CROSSINGS * MACHINE_PER + 2];
 extern float machine_analog[MACHINE_ANALOG_LEN * MACHINE_PER + 2];
 
 struct machine {
-    int clock_hz, bits, in_filter, noise;
-    int smooth; // pitch: 0 the sample at or before the place, 1 a line between it and the next
+    int clock_hz, bits, in_filter;
+    int compand;  // 8 bits on a curve (mu-law, 255): small steps for quiet sound, large for loud, as the 8-bit machines' converters
+    float noise;  // the noise of what is ahead of the converter, RMS, full scale 1 (0: none)
 };
 
-// The last of it: the converter's noise and its bits.
+// The last of it, in the order of the hardware: the noise of the input stage is in the signal
+// when the converter takes it, so it is added before the rounding (where it also does a dither's
+// work: steps of a quiet sound become hiss, not grit), and it is part of what is stored: the same
+// each time this sample is asked for. Then the converter's word: `bits` even steps, or 8 bits
+// on the mu-law curve.
+#define MACHINE_MU 255.0f
 static inline float machine_word(const struct machine *m, float v, long k, int c, long frames) {
-    float q = (float)(1 << (m->bits - 1)), top = (q - 1) / q;
-    if (m->noise) { // about a step of it, the same each time this sample is asked for, as if stored (frames: a sound's own)
-        uint32_t x = ((uint32_t)k * 2u + (uint32_t)c) * 0x9e3779b9u + (uint32_t)frames * 0x85ebca6bu;
+    if (m->noise > 0) { // close to Gaussian: four 16-bit draws (frames: each sound its own)
+        uint32_t x = ((uint32_t)k * 2u + (uint32_t)c) * 0x9e3779b9u + (uint32_t)frames * 0x85ebca6bu, y;
         x ^= x >> 16, x *= 0x7feb352du, x ^= x >> 15, x *= 0x846ca68bu, x ^= x >> 16;
-        v += ((float)(x & 0xffff) + (float)(x >> 16) - 65535.0f) / 32768.0f / q;
+        y = x * 0x9e3779b9u + 0x7f4a7c15u, y ^= y >> 16, y *= 0x7feb352du, y ^= y >> 15;
+        float sum = (float)(x & 0xffff) + (float)(x >> 16) + (float)(y & 0xffff) + (float)(y >> 16);
+        v += (sum - 131070.0f) * (1.0f / 37837.2f) * m->noise;
     }
-    if (m->bits < 16 || m->noise) {
+    if (m->compand) {
+        float a = fabsf(v) > 1 ? 1 : fabsf(v);
+        float code = roundf(logf(1 + MACHINE_MU * a) * (127.0f / 5.5451774f)); // 0..127: ln(256) is 5.545
+        a = (expf(code * (5.5451774f / 127.0f)) - 1) / MACHINE_MU;
+        return v < 0 ? -a : a;
+    }
+    if (m->bits < 16 || m->noise > 0) {
+        float q = (float)(1 << (m->bits - 1)), top = (q - 1) / q;
         v = roundf(v * q) / q;
         v = v > top ? top : v < -1.0f ? -1.0f : v;
     }

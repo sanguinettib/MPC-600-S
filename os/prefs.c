@@ -20,7 +20,7 @@ static const int RES_ORDER[SEQ_RES_COUNT] = {SEQ_RES_MPC3000, SEQ_RES_MPC60, SEQ
 enum { PF_BUTTONS, PF_PADS, PF_THRESH, PF_SCREEN, PF_LAYOUT, PF_RES, PF_USBOUT, PF_BPM, PF_BARS, PF_TC, PF_SWING, // page 1
        PF_LOOPCONV, PF_AUTOROOT, PF_RATE, PF_BITS, PF_AA, PF_NORM, PF_THRU, PF_MODE, PF_KNOB, PF_MUTE, // page 2
        PF_OUTSDAW, PF_WHEEL, // page 3
-       PF_READER, PF_MACHINE, PF_CLOCK, PF_MBITS, PF_INFILT, PF_NOISE, PF_OUTFILT, PF_MPITCH, // page 4
+       PF_READER, PF_MACHINE, PF_CLOCK, PF_MBITS, PF_INFILT, PF_NOISE, PF_OUTFILT, // page 4
        PF_BACKLIGHT, PF_LITPADS, PF_FIELDS }; // page 5
 #define PF_PAGE2 PF_LOOPCONV
 #define PF_PAGE3 PF_OUTSDAW
@@ -30,20 +30,24 @@ enum { PF_BUTTONS, PF_PADS, PF_THRESH, PF_SCREEN, PF_LAYOUT, PF_RES, PF_USBOUT, 
 static const char *const READERS[READER_MODES] = {"NATIVE", "VARIABLE", "FIXED"};
 static const char *const INFILT[MACHINE_INS] = {"CLEAN", "ANALOG", "OFF"};
 // The FIXED machine in one choice: each sets Clock, Bits and the three under them, which can
-// still be set by hand (then it reads CUSTOM). They name a kind of machine, not a model.
+// still be set by hand (then it reads CUSTOM). Each is the kind of machine its name says, with
+// figures typical of it; none is a measurement of one.
 static const struct machine_preset {
     const char *name;
-    int clock, bits, in, noise, out, smooth;
-} MACHINES[] = {{"40K 12-BIT", 40000, 12, MACHINE_IN_ANALOG, 0, 1, 0}, {"26K 12-BIT RAW", 26040, 12, MACHINE_IN_ANALOG, 0, 0, 0},
-                {"30K 12B SMOOTH", 30000, 12, MACHINE_IN_ANALOG, 0, 1, 1}, {"22K 8-BIT", 22050, 8, MACHINE_IN_ANALOG, 1, 1, 0},
-                {"32K 16B SMOOTH", 32000, 16, MACHINE_IN_CLEAN, 0, 1, 1}, {"44K 16B SMOOTH", 44100, 16, MACHINE_IN_CLEAN, 0, 0, 1}};
+    int clock, bits, compand, in, noise, out;
+} MACHINES[] = {
+    {"EARLY 8-BIT", 27500, 8, 1, MACHINE_IN_ANALOG, 66, 1},  // the first samplers and sampled drum machines: 8 bits companded
+    {"SP 12-BIT", 26040, 12, 0, MACHINE_IN_ANALOG, 72, 0},   // the 12-bit drum sampler: a low clock, outputs with no filter
+    {"MPC 12-BIT", 40000, 12, 0, MACHINE_IN_ANALOG, 76, 1},  // the first MPC: a high clock, filtered, quieter
+    {"LATE 16-BIT", 44100, 16, 0, MACHINE_IN_CLEAN, 90, 1}}; // the 16-bit machines that followed: clean
 #define NMACHINES ((int)(sizeof MACHINES / sizeof MACHINES[0]))
+#define MACHINE_DEFAULT 2
 
 static int machine_preset(const struct os *s) { // the one that is set, or -1
     for (int i = 0; i < NMACHINES; i++) {
         const struct machine_preset *m = &MACHINES[i];
         if (s->reader_clock == m->clock && s->reader_bits == m->bits && s->machine_in == m->in && s->machine_noise == m->noise && s->machine_out == m->out &&
-            s->machine_smooth == m->smooth)
+            s->machine_compand == m->compand)
             return i;
     }
     return -1;
@@ -70,8 +74,7 @@ void prefs_apply(struct os *s) {
     if (s->set_usb_out) s->set_usb_out(s->usb_out);
     if (s->set_led_style) s->set_led_style(s->led_style);
     if (s->set_backlight) s->set_backlight(s->backlight);
-    if (s->engine) engine_set_reader(s->engine, s->reader, s->reader_clock, s->reader_bits), engine_set_machine(s->engine, s->machine_in, s->machine_noise, s->machine_out),
-                       engine_set_machine_pitch(s->engine, s->machine_smooth);
+    if (s->engine) engine_set_reader(s->engine, s->reader, s->reader_clock, s->reader_bits), engine_set_machine(s->engine, s->machine_in, s->machine_noise, s->machine_out, s->machine_compand);
     lcd_set_scheme(s->screen_scheme);
     lcd_layout = s->layout;
 }
@@ -144,18 +147,26 @@ static void change(struct os *s, int f, int d, int shift) {
     case PF_OUTSDAW: s->outs_daw = d > 0; return; // ON (to start): USB Indiv Out's outputs reported to the DAW
     case PF_READER: s->reader = clampi(s->reader + d, 0, READER_MODES - 1); return;
     case PF_CLOCK: s->reader_clock = clampi(s->reader_clock + d * 100, READER_CLOCK_MIN, READER_CLOCK_MAX); return;
-    case PF_MBITS: s->reader_bits = clampi(s->reader_bits + d, READER_BITS_MIN, 16); return;
+    case PF_MBITS: { // 8 COMP, then 8 to 16
+        int b = clampi((s->machine_compand ? READER_BITS_MIN - 1 : s->reader_bits) + d, READER_BITS_MIN - 1, 16);
+        s->machine_compand = b < READER_BITS_MIN, s->reader_bits = b < READER_BITS_MIN ? READER_BITS_MIN : b;
+        return;
+    }
     case PF_MACHINE: { // from CUSTOM a turn up goes to the first, down to the last
         int at = machine_preset(s), to = at < 0 ? (d > 0 ? 0 : NMACHINES - 1) : clampi(at + d, 0, NMACHINES - 1);
         const struct machine_preset *m = &MACHINES[to];
         s->reader_clock = m->clock, s->reader_bits = m->bits, s->machine_in = m->in, s->machine_noise = m->noise, s->machine_out = m->out;
-        s->machine_smooth = m->smooth;
+        s->machine_compand = m->compand;
         return;
     }
     case PF_INFILT: s->machine_in = clampi(s->machine_in + d, 0, MACHINE_INS - 1); return;
-    case PF_NOISE: s->machine_noise = d > 0; return;
+    case PF_NOISE: { // OFF, then from the quietest up
+        int n = s->machine_noise ? MACHINE_NOISE_MAX + 1 - s->machine_noise : 0; // 0 OFF, 1 the quietest
+        n = clampi(n + d, 0, MACHINE_NOISE_MAX + 1 - MACHINE_NOISE_MIN);
+        s->machine_noise = n ? MACHINE_NOISE_MAX + 1 - n : 0;
+        return;
+    }
     case PF_OUTFILT: s->machine_out = d > 0; return;
-    case PF_MPITCH: s->machine_smooth = d > 0; return;
     case PF_BACKLIGHT: s->backlight = clampi(s->backlight + d, 1, PANEL_BACKLIGHT_LEVELS); return;
     case PF_LITPADS: s->lit_pads = clampi(s->lit_pads + d, 0, LIT_PADS - 1); return;
     case PF_WHEEL: s->wheel_fields = d > 0; return; // VALUE (to start): SHIFT + turn moves the cursor; FIELD: the turn does
@@ -215,10 +226,14 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
     const char *labels[PF_FIELDS] = {"Button Lights:", "Pad Lights:", "Pad Thresh:", "Screen:", "Layout:", "", "USB Audio Out:", "Start BPM:", "Start Bars:",
                                      "Start TC:", "Start Swing:", "Loop Conv:", "Root Auto-Detect:", "Sample Rate:", "Bit Rate:", "Anti-Aliasing:",
                                      "Normalize:", "Input Thru:", "Rec Mode:", "Knob Mode:", "Track Mute:",
-                                     "Outs to DAW:", "Wheel Turn:", "Reader:", "Machine:", "Clock:", "Bits:", "In Filter:", "ADC Noise:", "Out Filter:", "Pitch:", "Backlight:", "Lit Pads:"};
+                                     "Outs to DAW:", "Wheel Turn:", "Reader:", "Machine:", "Clock:", "Bits:", "In Filter:", "ADC Noise:", "Out Filter:", "Backlight:", "Lit Pads:"};
     char bpm[12], sw[8], bars[8], thresh[8], rate[16], bits[8], clock[12], mbits[8], light[8];
     snprintf(light, sizeof light, "%d", s->backlight);
-    snprintf(mbits, sizeof mbits, "%d", s->reader_bits);
+    char noise[12];
+    if (s->machine_compand) snprintf(mbits, sizeof mbits, "8 COMP");
+    else snprintf(mbits, sizeof mbits, "%d", s->reader_bits);
+    if (s->machine_noise) snprintf(noise, sizeof noise, "-%d dB", s->machine_noise);
+    else snprintf(noise, sizeof noise, "OFF");
     snprintf(clock, sizeof clock, "%d.%d kHz", s->reader_clock / 1000, s->reader_clock % 1000 / 100);
     snprintf(thresh, sizeof thresh, "%d", s->pad_threshold);
     snprintf(bars, sizeof bars, "%d", s->start_bars);
@@ -235,9 +250,9 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
                                      s->start_thru ? "ALWAYS ON" : "OFF", MODES[s->start_mode], KNOB_NAMES[s->knob_mode],
                                      s->seq.mute_next ? "NEXT NOTE" : "AT ONCE", s->outs_daw ? "ON" : "OFF",
                                      s->wheel_fields ? "FIELD" : "VALUE", READERS[s->reader], machine_preset(s) < 0 ? "CUSTOM" : MACHINES[machine_preset(s)].name, clock, mbits,
-                                     INFILT[s->machine_in], s->machine_noise ? "ON" : "OFF", s->machine_out ? "ON" : "OFF", s->machine_smooth ? "SMOOTH" : "STEPPED", light, LIT[s->lit_pads]};
-    const int rows[PF_FIELDS] = {3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 4, 12, 4, 5, 6, 7, 8, 9, 10, 11, 4, 8};
-    const int cols[PF_FIELDS] = {14, 14, 14, 7, 7, 14, 14, 12, 12, 12, 12, 10, 17, 14, 14, 14, 14, 14, 14, 11, 12, 13, 12, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9};
+                                     INFILT[s->machine_in], noise, s->machine_out ? "ON" : "OFF", light, LIT[s->lit_pads]};
+    const int rows[PF_FIELDS] = {3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 3, 4, 6, 7, 8, 9, 10, 11, 13, 14, 4, 12, 4, 5, 6, 7, 8, 9, 10, 4, 8};
+    const int cols[PF_FIELDS] = {14, 14, 14, 7, 7, 14, 14, 12, 12, 12, 12, 10, 17, 14, 14, 14, 14, 14, 14, 11, 12, 13, 12, 12, 12, 12, 12, 12, 12, 12, 10, 9};
     for (int i = first; i < first + count; i++) {
         lcd_text(u, 0, rows[i], labels[i]);
         snprintf(v, sizeof v, " %s ", values[i]);
@@ -309,7 +324,7 @@ void prefs_save_line(const struct os *s, char *b, size_t n) {
              s->screen_scheme, s->start_bpm10, s->start_tc, s->start_swing, s->start_bars, s->inst_gain, s->inst_bright,
              s->pad_threshold, s->loop_conv, s->start_rate, s->start_bits, s->start_aa, s->start_norm, s->start_thru, s->start_mode,
              s->auto_root, s->knob_mode, s->usb_out, s->layout, s->usb_outs, s->outs_by_track, s->outs_keep, s->outs_layout, s->seq.mute_next, s->outs_daw, s->wheel_fields, s->backlight, s->lit_pads, s->reader, s->reader_clock, s->reader_bits, s->machine_in, s->machine_noise,
-             s->machine_out, s->machine_smooth);
+             s->machine_out, s->machine_compand);
 }
 
 void prefs_load_line(struct os *s, const char *line) {
@@ -325,8 +340,9 @@ void prefs_load_line(struct os *s, const char *line) {
     if (got >= 30) s->wheel_fields = v[29] != 0;
     if (got >= 31 && v[30] >= 1 && v[30] <= PANEL_BACKLIGHT_LEVELS) s->backlight = v[30]; // anything else: as it is
     if (got >= 32) s->lit_pads = clampi(v[31], 0, LIT_PADS - 1);
-    if (got >= 39) s->machine_smooth = v[38] != 0;
-    if (got >= 38) s->machine_in = clampi(v[35], 0, MACHINE_INS - 1), s->machine_noise = v[36] != 0, s->machine_out = v[37] != 0;
+    if (got >= 39) s->machine_compand = v[38] != 0;
+    if (got >= 38) s->machine_in = clampi(v[35], 0, MACHINE_INS - 1), s->machine_out = v[37] != 0;
+    if (got >= 38 && (v[36] == 0 || (v[36] >= MACHINE_NOISE_MIN && v[36] <= MACHINE_NOISE_MAX))) s->machine_noise = v[36];
     if (got >= 35) s->reader_bits = clampi(v[34], READER_BITS_MIN, 16);
     if (got >= 34) s->reader = clampi(v[32], 0, READER_MODES - 1), s->reader_clock = clampi(v[33], READER_CLOCK_MIN, READER_CLOCK_MAX);
     if (got >= 26) s->outs_layout = v[25] != 0;

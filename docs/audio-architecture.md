@@ -49,11 +49,24 @@ stored sound (as loaded or recorded, any rate, never modified)
 | Stage | Setting | Choices | What it stands for |
 |---|---|---|---|
 | Input filter | In Filter | ANALOG, CLEAN, OFF | The anti-aliasing filter ahead of the ADC |
-| Converter | ADC Noise, Bits | OFF/ON, 8-16 | Its hiss and word length. Rounded at the sound's own level, before the note's volume, as a DAC ahead of a VCA |
-| Clock | Clock | 8.0-48.0 kHz | The machine's one sampling rate |
-| Pitch | Pitch | STEPPED, SMOOTH | Drop/repeat samples (MPC60, SP kind), or a line between two (later machines) |
+| Input noise | ADC Noise | OFF, -96 to -54 dB | The hiss of the input stage, added after the filter and before the rounding: it dithers the converter, and it is frozen into the sound (a hash of k) |
+| Converter | Bits | 8 COMP, 8-16 | Its word. Linear, or 8 bits mu-law (255) as the companding DACs of the 8-bit machines. Rounded at the sound's own level, before the note's volume, as a DAC ahead of a VCA |
+| Clock | Clock | 8.0-48.0 kHz | The machine's one sampling rate. Pitch is a 4.12 step through the machine's samples, never smoothed: they are dropped or repeated |
 | Output | Out Filter | ON, OFF | The reconstruction filter; OFF leaves the hold's images |
-| All of it | Machine | six presets, or CUSTOM | One choice that sets the six fields above |
+| All of it | Machine | four presets, or CUSTOM | One choice that sets the five fields above |
+
+Presets (figures typical of the kind of machine; none is a measurement, and the noise levels in
+particular are estimates to be tuned by ear):
+
+| Preset | Clock | Bits | In Filter | Noise | Out Filter |
+|---|---|---|---|---|---|
+| EARLY 8-BIT | 27.5 kHz | 8 COMP | ANALOG | -66 dB | ON |
+| SP 12-BIT | 26.04 kHz | 12 | ANALOG | -72 dB | OFF |
+| MPC 12-BIT (default) | 40 kHz | 12 | ANALOG | -76 dB | ON |
+| LATE 16-BIT | 44.1 kHz | 16 | CLEAN | -90 dB | ON (nothing to do at this clock) |
+
+A SMOOTH (interpolating) pitch was built and removed (2026-12-09): the stepped pitch is what these
+machines did, and its aliasing is part of the sound.
 
 Why computing machine sample k on demand is right, not merely convenient:
 
@@ -91,8 +104,12 @@ thread while the first plays. (The first version kept it in file-level variables
   page's Rate and Bits are ignored while FIXED is set.
 - The input gain knob is analog (measured, section 2.2), so the level into the "converter" is the
   user's, as on hardware: a quiet take uses few bits.
-- Resample records the outputs, machine included, and the result is played through the machine
-  again. That is what resampling on the hardware does.
+- Resample records the outputs, machine included, and the take is played through the machine
+  again: input filter, noise, converter and hold a second time, a generation worse, as on the
+  hardware (D/A, then A/D again). The record page's Pitch (sample fast, play back low) carries
+  over exactly: machine sample k of a sped-up take is what sampling the sped-up signal at Fm gives.
+  Differences from hardware: the loop is digital, so no output-stage or cable noise is added, and
+  the level into the "converter" is the mix level, not a gain knob. Not yet tried on the device.
 
 ### Measured
 
@@ -114,7 +131,7 @@ character filter, not a clean one; some of what is above half the clock folds ba
 | Edit > Convert to 44.1 kHz and "as it sounds" exports imitate NATIVE only | They do not sound like FIXED or VARIABLE | Render them through an engine voice (stage 3) |
 | Clocked notes are 16 samples (0.36 ms) late; the click is delayed to match, audio-track latency is not | A take sits 0.36 ms early against clocked notes | Add to the recorder's latency with stage 2 |
 | ANALOG is one generic filter | Not any particular machine's | A steeper elliptic model per preset |
-| Linear word lengths only | 8 bits is harsher than the companded 8-bit machines were | Companding as a Bits choice |
+| No output-stage noise | The machine is silent when nothing plays; real ones hissed | A steady noise at the outputs, if wanted |
 | First note of a new rate pair builds its weights on the audio thread (about 0.2 ms) | Possible click at the smallest period | Build ahead when the setting changes |
 | `os/src.c` has no callers | The recorder's older converters are still in use | Stage 3 |
 

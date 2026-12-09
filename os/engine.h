@@ -232,8 +232,8 @@ struct engine {
         } banks[ENGINE_BANKS];
         unsigned bank_clock;
     } mach;
-    atomic_int machine_smooth; // its pitch: 0 STEPPED, 1 SMOOTH
-    atomic_int machine_in, machine_noise, machine_out; // the FIXED machine's input filter (MACHINE_IN_*), converter noise, output filter
+    atomic_int machine_compand; // 8 bits on the mu-law curve, whatever reader_bits says
+    atomic_int machine_in, machine_noise, machine_out; // the FIXED machine's input filter (MACHINE_IN_*), noise (dB below full scale, 0 none), output filter
     long long now; // audio thread: frames rendered so far (the shared fixed clock's time)
     atomic_int bend; // the bend wheel, -8192..8191, for S600 voices
     atomic_int mod;  // the mod wheel, 0..127
@@ -305,12 +305,10 @@ int engine_set_pad_layers(struct engine *e, int pad, const struct sample *s, con
 // out as it plays from the sound itself (reader.h), so notes sounding follow a change at once.
 // Any thread. A value out of range leaves that one as it is.
 void engine_set_reader(struct engine *e, int mode, int clock_hz, int bits);
-// The machine's character: its input filter (MACHINE_IN_*), its converter's noise (0, 1), and
-// its output filter after the hold (0, 1).
-void engine_set_machine(struct engine *e, int in_filter, int noise, int out_filter);
-// How the machine pitches: 0 STEPPED (the sample at or before each tick's place: dropped and
-// repeated samples, as the fixed-clock drum machines), 1 SMOOTH (a line between two samples).
-void engine_set_machine_pitch(struct engine *e, int smooth);
+// The machine's character: its input filter (MACHINE_IN_*); the noise of its input stage, in dB
+// below full scale RMS (MACHINE_NOISE_MIN..MACHINE_NOISE_MAX, 0 none); its output filter after
+// the hold (0, 1); and compand: 8 bits on the mu-law curve in place of reader_bits even steps.
+void engine_set_machine(struct engine *e, int in_filter, int noise_db, int out_filter, int compand);
 // Another engine's reader and machine, for rendering as it would (a bounce).
 void engine_copy_reader(struct engine *to, const struct engine *from);
 void engine_test_machine_sample(struct engine *e, const struct sample *s, long k, float *l, float *r); // tests: sample k as the last block's machine holds it
