@@ -9809,7 +9809,7 @@ static void test_prefs(const char *shot_dir) {
     struct input idle = blank();
     os_frame(&u, &idle, &os);
     CHECK(u.nled == 16 && u.led[1].r == 127 && u.led[1].b == 127);
-    CHECK(os.pads_sel == 0 && u.led[0].r == 127 && u.led[0].g == 60 && u.led[0].b == 0); // the selected pad: amber among white ones
+    CHECK(os.pads_sel == -1 && u.led[0].g == 127); // not a page that works on one pad: the selected pad as the others
     load_pad(0);
     in = blank();
     in.pad_hit[0] = 127, in.pad_down[0] = 1; // pressed hard: dimmer
@@ -10058,13 +10058,20 @@ static void test_prefs(const char *shot_dir) {
         struct ui ub = {.px = px, .now_ms = 1000, .track_led = -1};
         struct input none = blank();
         os_frame(&ub, &none, &os);
+        CHECK(os.pads_sel == -1 && ub.led[0].r == 64 && ub.led[0].g == 64); // here the selected pad is as the others
+        os.screen = OS_SAMPLE; // a page that works on the selected pad
+        ub = (struct ui){.px = px, .now_ms = 1000, .track_led = -1};
+        os_frame(&ub, &none, &os);
+        os.screen = OS_PREFS;
         CHECK(ub.led[1].r == 64 && ub.led[1].g == 64); // half
         CHECK(ub.led[0].r == 64 && ub.led[0].g == 30 && ub.led[0].b == 0); // the selected pad, in its own colour
         in = blank(), in.encoder = -100;
         frame(&in);
         CHECK(os.pad_bright == 1);
         ub = (struct ui){.px = px, .now_ms = 1000, .track_led = -1};
+        os.screen = OS_SAMPLE;
         os_frame(&ub, &none, &os);
+        os.screen = OS_PREFS;
         CHECK(ub.led[1].r == 15 && ub.led[0].r == 64); // dim; the selected one never under half
         os.bank = 1; // the selected pad is in another bank: none of these is it
         ub = (struct ui){.px = px, .now_ms = 1000, .track_led = -1};

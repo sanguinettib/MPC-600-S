@@ -2424,7 +2424,11 @@ static unsigned pads_with_sound(struct os *s) {
     int tracks = bank_of_tracks(s) || s->screen == OS_SENDS || s->screen == OS_INSERT || (s->screen == OS_OUTS && s->outs_by_track);
     int midi = type == TRACK_MIDI && s->screen != OS_SAMPLE && s->screen != OS_LOOP && s->screen != OS_S600;
     int sounds = !(tracks || midi || s->levels_on || os_plays_s600(s)); // each pad is its own sound
-    s->pads_sel = sounds && s->selected >= 0 && s->selected / 16 == s->bank ? s->selected % 16 : -1;
+    // The selected pad shows only on the pages that work on it: its settings, its loop, its zones
+    // and warp, loading or recording a sound onto it, printing its effects.
+    int on_pad = s->screen == OS_SAMPLE || s->screen == OS_LOOP || s->screen == OS_ZONES || s->screen == OS_WARP || s->screen == OS_BROWSER ||
+                 s->screen == OS_RECORD || s->screen == OS_PRINT;
+    s->pads_sel = on_pad && sounds && s->selected >= 0 && s->selected / 16 == s->bank ? s->selected % 16 : -1;
     if (s->lit_pads != LIT_PADS_SOUND || !sounds) return 0xffff;
     unsigned have = 0;
     for (int i = 0; i < 16; i++) {

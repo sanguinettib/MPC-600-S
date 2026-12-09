@@ -33,7 +33,7 @@ The design is described in [docs/audio-architecture.md](docs/audio-architecture.
 - **Backlight**: display brightness, 1 to 6.
 - **Pad Bright**: pad light brightness, 1 to 6.
 - **Lit Pads**: ALL lights every pad; WITH SOUND lights only the pads of the current bank that have a sound.
-- **Selected pad**: on pages where each pad is a sound, the selected pad is lit in a different colour.
+- **Selected pad**: on the pages that work on one pad (Sample, Loop, the browser, recording and others), the selected pad is lit in a different colour.
 
 ### Settings pages
 
