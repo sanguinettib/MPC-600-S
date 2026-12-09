@@ -257,6 +257,9 @@ static void take_done(struct os *s, struct ui *u) {
     // An instrument is mono: its take is one channel, whatever Mode says (Resample records the mix).
     int mode = s->input_src == INPUT_INST && page != 4 ? REC_MONO_L : r->mode;
     struct rec_format f = {mode, r->rate, r->bits, r->aa, r->normalize, pitched ? r->pitch : 0, 0, 0};
+    // Reader FIXED: the machine has its own rate and bits, and makes its copy of every sound. The
+    // take is kept whole (the page's Rate and Bits wait for another Reader), so the machine can change.
+    if (s->reader == READER_FIXED) f.rate = ENGINE_RATE, f.bits = 16, f.aa = 1;
     s->rec_sync = page == 1; // an audio track: an empty pad, and a note on the track
     if (page == 1 || (page == 4 && r->what)) { // in time with the sequence: trimmed to it
         pthread_mutex_lock(&s->seq.lock);

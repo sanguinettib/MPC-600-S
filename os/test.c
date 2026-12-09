@@ -9898,6 +9898,13 @@ static void test_prefs(const char *shot_dir) {
     CHECK(os.reader == READER_FIXED && atomic_load(&e.reader) == READER_FIXED);
     if (shot_dir) write_shot(shot_dir, "prefs4");
     {
+        os.cursor_prefs = 25; // Bits: the machine's, 8 to 16
+        in = blank(), in.encoder = -9;
+        frame(&in);
+        CHECK(os.reader_bits == 8 && atomic_load(&e.reader_bits) == 8);
+        in.encoder = 4;
+        frame(&in);
+        CHECK(os.reader_bits == 12);
         os.cursor_prefs = 24; // Clock: 100 Hz a step, 8 to 48 kHz
         in = blank(), in.encoder = -138;
         frame(&in);
@@ -9907,12 +9914,12 @@ static void test_prefs(const char *shot_dir) {
         os.reader = READER_NATIVE, os.reader_clock = 40000;
         prefs_load_line(&os, line);
         CHECK(os.reader == READER_FIXED && os.reader_clock == 26200 && atomic_load(&e.reader) == READER_FIXED); // kept with the settings
-        *strrchr(line, ',') = 0, *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
+        *strrchr(line, ',') = 0, *strrchr(line, ',') = 0, *strrchr(line, ',') = 0; // settings saved before there was a Reader: as it is
         os.reader = READER_VARIABLE;
         prefs_load_line(&os, line);
         CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
         os.reader = READER_NATIVE, os.reader_clock = 40000, os.cursor_prefs = 23;
-        engine_set_reader(&e, READER_NATIVE, 40000);
+        engine_set_reader(&e, READER_NATIVE, 40000, 12);
     }
     tap(IN_B3); // <Page 1>
     CHECK(os.cursor_prefs == 0);
@@ -11295,7 +11302,7 @@ static void test_reader(void) {
     for (int r = 0; r < 3; r++) {
         for (int mode = READER_NATIVE; mode <= READER_VARIABLE; mode++) {
             engine_init(&e);
-            engine_set_reader(&e, mode, 0);
+            engine_set_reader(&e, mode, 0, 0);
             struct sample *s = sine_rate(3000, RATES[r], RATES[r] * 2);
             struct pad_params p = params(s->frames);
             engine_note_on(&e, 0, 127, s, &p);
@@ -11319,7 +11326,7 @@ static void test_reader(void) {
     static const int SEMIS[3] = {7, 12, -12};
     for (int k = 0; k < 3; k++) {
         engine_init(&e);
-        engine_set_reader(&e, READER_VARIABLE, 0);
+        engine_set_reader(&e, READER_VARIABLE, 0, 0);
         struct sample *s = sine_rate(1500, 29760, 29760 * 4);
         struct pad_params p = params(s->frames);
         p.semi = SEMIS[k];
@@ -11338,7 +11345,7 @@ static void test_reader(void) {
     // step's tail down to nothing and only then is free.
     for (int mode = READER_VARIABLE; mode <= READER_FIXED; mode++) {
         engine_init(&e);
-        engine_set_reader(&e, mode, 40000);
+        engine_set_reader(&e, mode, 40000, 0);
         struct sample *s = constant(1000);
         struct pad_params p = params(1000);
         p.pan = -50; // all to the left, at unity
@@ -11365,14 +11372,14 @@ static void test_reader(void) {
     // periods (22.05 kHz: an edge every other frame, so a note started on an odd frame waits one).
     {
         engine_init(&e);
-        engine_set_reader(&e, READER_FIXED, 22050);
+        engine_set_reader(&e, READER_FIXED, 22050, 0);
         struct sample *s = sample_new(4000, 1, 22050);
         for (int i = 0; i < 4000; i++) s->data[i] = (float)((i * 7919) % 200 - 100) / 100.0f;
         struct pad_params p = params(4000);
         engine_note_on(&e, 0, 127, s, &p);
         float *a = render_long(2048);
         engine_init(&e);
-        engine_set_reader(&e, READER_FIXED, 22050);
+        engine_set_reader(&e, READER_FIXED, 22050, 0);
         render(5); // the clock has run 5 frames: the note starts between two edges (b[0] is frame 5)
         engine_note_on(&e, 0, 127, s, &p);
         float *b = render_long(2048);
@@ -11383,7 +11390,7 @@ static void test_reader(void) {
         // Up an octave the fixed clock drops every other sample (and so aliases): 4 kHz at 22.05 kHz
         // stored, played an octave up, is 8 kHz with the dropped samples' fold at 14.05 kHz.
         engine_init(&e);
-        engine_set_reader(&e, READER_FIXED, 22050);
+        engine_set_reader(&e, READER_FIXED, 22050, 0);
         struct sample *t = sine_rate(7000, 22050, 22050 * 3);
         struct pad_params q = params(t->frames);
         q.semi = 12;
@@ -11395,10 +11402,51 @@ static void test_reader(void) {
         engine_init(&e);
         sample_free(s), sample_free(t);
     }
+    // FIXED is a machine: a sound at another rate gets a copy as the machine holds it, by itself.
+    // 15 kHz in a 44.1 kHz sound cannot be held at 24 kHz: stepped through as it is it folds to
+    // 9 kHz; in the machine's copy it was filtered out first, and the 3 kHz beside it stays.
+    {
+        struct sample *s = sample_new(44100 * 2, 1, 44100);
+        for (int i = 0; i < s->frames; i++) s->data[i] = 0.25f * (float)(sin(2 * M_PI * 15000 * i / 44100.0) + sin(2 * M_PI * 3000 * i / 44100.0));
+        struct pad_params p = params(s->frames);
+        double fold[2], keep[2];
+        for (int made = 0; made < 2; made++) {
+            engine_init(&e);
+            engine_set_reader(&e, READER_FIXED, 24000, 16);
+            engine_set_pad(&e, 0, s, &p); // loading it on a pad is enough
+            if (made) CHECK(engine_machine_work(&e, 1) == 0 && engine_machine_work(&e, 0) == 1 && engine_machine_work(&e, 0) == 0); // once the machine is left alone
+            engine_note_on(&e, 0, 127, s, &p);
+            free(render_long(2048));
+            float *o = render_long(N);
+            fold[made] = level_at(o, N, 9000), keep[made] = level_at(o, N, 3000);
+            CHECK(!made == !voice_of(s)->ms);
+            free(o);
+        }
+        CHECK(fold[0] > 0.1 && 20 * log10(fold[1] / keep[1]) < -70 && keep[1] > 0.2);
+        const struct sample *m = atomic_load(&s->machine);
+        CHECK(m && m->rate == 24000 && m->bits == 16 && m->frames == 48000 && s->rate == 44100 && s->frames == 88200); // the original untouched
+        // The machine changes: a new copy at its bits, each sample on one of its steps; the note
+        // playing the old copy stops (it was the old machine's).
+        engine_set_reader(&e, READER_FIXED, 24000, 8);
+        CHECK(engine_machine_work(&e, 0) == 1);
+        render(64);
+        engine_reap(&e);
+        m = atomic_load(&s->machine);
+        int on_steps = m && m->bits == 8;
+        for (int i = 0; on_steps && i < m->frames; i++) on_steps = fabsf(m->data[i] * 128 - roundf(m->data[i] * 128)) < 1e-4f;
+        CHECK(on_steps && voices() == 0);
+        // Another reader: the sound itself again.
+        engine_set_reader(&e, READER_VARIABLE, 0, 0);
+        engine_note_on(&e, 0, 127, s, &p);
+        render(64);
+        CHECK(voice_of(s) && !voice_of(s)->ms);
+        engine_init(&e);
+        sample_free(s); // its copy with it
+    }
     // Loop and reverse are only another order of fetching.
     {
         engine_init(&e);
-        engine_set_reader(&e, READER_VARIABLE, 0);
+        engine_set_reader(&e, READER_VARIABLE, 0, 0);
         struct sample *s = sine_rate(2976, 29760, 2000); // ten samples a cycle: loops seamlessly on 1000..2000
         struct pad_params p = params(2000);
         p.loop_on = 1, p.loop = 1000, p.gate = 1;
@@ -11409,7 +11457,7 @@ static void test_reader(void) {
         CHECK(voices() == 1 && worst_spur(o, N, level_at(o, N, 2976), keep, 3) < -70);
         free(o);
         engine_init(&e);
-        engine_set_reader(&e, READER_VARIABLE, 0);
+        engine_set_reader(&e, READER_VARIABLE, 0, 0);
         p = params(2000), p.reverse = 1;
         engine_note_on(&e, 0, 127, s, &p);
         o = render_long(4096);

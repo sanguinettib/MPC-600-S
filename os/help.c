@@ -547,8 +547,11 @@ static const struct {
      "on the engine's own clock in MPC60 pitch steps; a sound whose rate is not the engine's "
      "gets tones that are not in it. VARIABLE: as a DAC clocked at the sound's rate times the "
      "pitch plays it, every sample once: pitched up it never aliases, pitched down the DAC's "
-     "images come into hearing. FIXED: as one DAC at Clock (8.0 to 48.0 kHz) plays it: pitched "
-     "up samples are dropped and it aliases, pitched down they repeat, the MPC60 and SP way. "
+     "images come into hearing. FIXED: a machine with one Clock (8.0 to 48.0 kHz) and Bits (8 "
+     "to 16), nothing else to set: every sound is filtered and held as that machine would hold "
+     "it, made by itself a moment after the machine is set or a sound comes in (the original "
+     "is kept, so the machine can change), and takes are kept whole whatever the record page's "
+     "Rate and Bits. Pitched up it drops samples and aliases, pitched down it repeats them. "
      "Clocked notes come out a third of a millisecond late. The metronome is not changed."},
     {OS_DISK, -1, "Save/Load",
      "SAVE, LOAD or EXPORT. Types: project (everything), program, sample, settings, autoload "

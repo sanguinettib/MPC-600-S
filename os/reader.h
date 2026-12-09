@@ -19,6 +19,7 @@ enum { READER_NATIVE, READER_VARIABLE, READER_FIXED, READER_MODES };
 #define READER_MAX_EDGES 8           // the variable clock's most edges in an output sample (above: samples are skipped)
 #define READER_CLOCK_MIN 8000
 #define READER_CLOCK_MAX 48000
+#define READER_BITS_MIN 8
 
 struct reader {
     int mode;      // READER_*, taken when the note starts

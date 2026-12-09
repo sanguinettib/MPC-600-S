@@ -1,3 +1,4 @@
+#include "src.h"
 #include "engine.h"
 #include <math.h>
 #include <stddef.h>
@@ -36,6 +37,7 @@ struct sample *sample_new(int32_t frames, int channels, int rate) {
 
 void sample_free(struct sample *s) {
     if (!s) return;
+    sample_free(atomic_load(&s->machine));
     free(s->data);
     free(s);
 }
@@ -84,6 +86,7 @@ void engine_init(struct engine *e) {
     memset(e, 0, sizeof *e);
     reader_init();
     atomic_store(&e->reader_clock, 40000);
+    atomic_store(&e->reader_bits, 12);
     atomic_store(&e->fx_pad, -1);
     for (int i = 0; i < ENGINE_SLOTS; i++) atomic_store(&e->play_pos[i], -1);
     make_clicks();
@@ -91,9 +94,79 @@ void engine_init(struct engine *e) {
     e->click[1] = &click_sample[1];
 }
 
-void engine_set_reader(struct engine *e, int mode, int clock_hz) {
+static double seconds_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+
+void engine_set_reader(struct engine *e, int mode, int clock_hz, int bits) {
     if (clock_hz >= READER_CLOCK_MIN && clock_hz <= READER_CLOCK_MAX) atomic_store_explicit(&e->reader_clock, clock_hz, memory_order_relaxed);
+    if (bits >= READER_BITS_MIN && bits <= 16) atomic_store_explicit(&e->reader_bits, bits, memory_order_relaxed);
     if (mode >= 0 && mode < READER_MODES) atomic_store_explicit(&e->reader, mode, memory_order_relaxed);
+    e->machine_changed = seconds_now();
+}
+
+// ---- The machine's copies (UI thread) ----
+
+static int machine_key(const struct engine *e) {
+    return atomic_load_explicit(&e->reader_clock, memory_order_relaxed) * 32 + atomic_load_explicit(&e->reader_bits, memory_order_relaxed);
+}
+
+// A sound on its way to the engine: remembered, so it gets its machine copy.
+static void know(struct engine *e, const struct sample *s) {
+    if (!s || s == &click_sample[0] || s == &click_sample[1]) return;
+    for (int i = e->nknown - 1; i >= 0; i--) // the newest are asked for most
+        if (e->known[i] == s) return;
+    if (e->nknown < ENGINE_KNOWN) e->known[e->nknown++] = (struct sample *)s;
+}
+
+static void forget(struct engine *e, const struct sample *s) {
+    for (int i = 0; i < e->nknown; i++)
+        if (e->known[i] == s) e->known[i] = e->known[--e->nknown];
+}
+
+// The sound as the machine holds it: what its rate can carry and no more (filtered first, as its
+// input filter would), a sample for each tick of its clock, each rounded to its bits at the level
+// it has (a quiet sound uses few of them, as on the machine). NULL when it cannot be made.
+static struct sample *machine_copy(const struct sample *s, int clock_hz, int bits) {
+    float *x = 0;
+    int n = src_convert(s->data, s->frames, s->channels, s->rate, clock_hz, &x);
+    if (n < 1) {
+        free(x);
+        return 0;
+    }
+    struct sample *m = calloc(1, sizeof *m);
+    if (!m) {
+        free(x);
+        return 0;
+    }
+    m->data = x, m->frames = n, m->channels = s->channels, m->rate = clock_hz, m->bits = bits;
+    float q = (float)(1 << (bits - 1)), top = (q - 1) / q;
+    for (long i = 0; i < (long)n * s->channels; i++) {
+        float v = roundf(x[i] * q) / q;
+        x[i] = v > top ? top : v < -1.0f ? -1.0f : v;
+    }
+    return m;
+}
+
+int engine_machine_work(struct engine *e, int wait) {
+    if (atomic_load_explicit(&e->reader, memory_order_relaxed) != READER_FIXED) return 0;
+    if (wait && seconds_now() - e->machine_changed < 0.4) return 0; // still being set: not a copy for every step of the wheel
+    int key = machine_key(e), free_slot = 0;
+    for (int i = 0; i < ENGINE_RETIRE_MAX; i++) free_slot |= !e->retired[i].s;
+    for (int i = 0; i < e->nknown; i++) {
+        struct sample *s = e->known[i];
+        if (s->machine_key == key) continue;
+        struct sample *old = atomic_load(&s->machine);
+        if (old && !free_slot) return 0; // the old copy could not be let go of yet
+        struct sample *m = machine_copy(s, key / 32, key % 32);
+        s->machine_key = key; // made, or cannot be: either way not tried again
+        atomic_store(&s->machine, m);
+        if (old) engine_retire(e, old); // notes playing it stop; freed once the audio thread has let go
+        return 1;
+    }
+    return 0;
 }
 
 void engine_set_click(struct engine *e, int accent, const struct sample *s) {
@@ -110,6 +183,8 @@ int engine_send(struct engine *e, const struct event *ev) {
     unsigned head = atomic_load_explicit(&e->head, memory_order_relaxed);
     unsigned tail = atomic_load_explicit(&e->tail, memory_order_acquire);
     if (head - tail >= ENGINE_RING) return -1;
+    if (ev->type == EV_ON || ev->type == EV_SET_PAD) know(e, ev->s), know(e, ev->s2);
+    for (int i = 0; ev->type == EV_KEYMAP && ev->km && i < ev->km->n; i++) know(e, ev->km->z[i].s);
     e->ring[head % ENGINE_RING] = *ev;
     atomic_store_explicit(&e->head, head + 1, memory_order_release);
     return 0;
@@ -239,6 +314,7 @@ void engine_retire(struct engine *e, struct sample *s) {
     uint32_t seq = ++e->retire_seq;
     struct event ev = {.type = EV_RETIRE, .seq = seq, .s = s};
     if (engine_send(e, &ev) != 0) return;
+    forget(e, s);
     e->retired[slot].s = s;
     e->retired[slot].seq = seq;
 }
@@ -251,6 +327,7 @@ void engine_reap(struct engine *e) {
             e->retired[i].s = 0;
         }
     }
+    engine_machine_work(e, 1);
 }
 
 static float env_coef(int ms) {
@@ -383,6 +460,9 @@ static struct voice *start_voice(struct engine *e, const struct event *ev, int o
         v->rd.clock_hz = atomic_load_explicit(&e->reader_clock, memory_order_relaxed);
         double period = (double)ENGINE_RATE / v->rd.clock_hz, at = (double)(e->now + v->delay);
         v->rd.next = ceil(at / period) * period - at;
+        // The sound as this machine holds it, if it has been made (else the sound itself, stepped through).
+        const struct sample *m = atomic_load_explicit(&((struct sample *)ev->s)->machine, memory_order_acquire);
+        if (m && m->rate == v->rd.clock_hz && m->bits == atomic_load_explicit(&e->reader_bits, memory_order_relaxed)) v->ms = m;
     }
     // Dcy Md End holds the level and starts the decay so that it finishes with the sample.
     int after_attack = (p->decay_ms > 0 && !p->gate && !p->decay_end) ? V_DECAY : V_HOLD;
@@ -560,7 +640,7 @@ static void process_events(struct engine *e) {
             break;
         case EV_RETIRE:
             for (int i = 0; i < ENGINE_VOICES; i++)
-                if (e->voice[i].s == ev->s) e->voice[i].stage = V_FREE;
+                if (e->voice[i].s == ev->s || e->voice[i].ms == ev->s) e->voice[i].stage = V_FREE;
             for (int i = 0; i < ENGINE_SLOTS; i++) {
                 if (e->pad[i].s == ev->s) e->pad[i].s = 0;
                 if (e->pad[i].s2 == ev->s) e->pad[i].s2 = 0;
@@ -857,8 +937,12 @@ static void render_voice(struct voice *v, float *out, int frames, int e_bend, in
         rd_period = rd_inc / step;
     } else if (rd->mode == READER_FIXED) {
         rd_period = (double)ENGINE_RATE / rd->clock_hz;
-        rd_inc = floor(exact * rd_period * PITCH_STEPS + 0.5) / PITCH_STEPS;
+        // The 4.12 step is through what the machine holds: its copy at its own rate (at the
+        // sound's pitch exactly one sample a tick), or the sound itself.
+        double held_rate = v->ms ? v->ms->rate : s->rate;
+        rd_inc = floor(exact * rd_period * held_rate / s->rate * PITCH_STEPS + 0.5) / PITCH_STEPS;
         if (rd_inc < 1.0 / PITCH_STEPS) rd_inc = 1.0 / PITCH_STEPS;
+        rd_inc *= s->rate / held_rate; // the position stays in the sound's own frames
     }
     float vol = (float)p->volume / 100.0f;
     float mix = (100.0f - (float)v->track_cut) / 100.0f; // the track mixer's level, on the same curve
@@ -896,6 +980,7 @@ static void render_voice(struct voice *v, float *out, int frames, int e_bend, in
     }
 
     int ch = s->channels;
+    double mscale = v->ms ? (double)v->ms->rate / s->rate : 1; // the machine copy's frames to one of the sound's
     int first = v->delay < frames ? v->delay : frames;
     v->delay -= first;
     for (int n = first; n < frames; n++) {
@@ -923,10 +1008,11 @@ static void render_voice(struct voice *v, float *out, int frames, int e_bend, in
                         rd->ended = READER_TAPS;
                         break;
                     }
-                    int32_t i0 = (int32_t)v->pos;
+                    const struct sample *h = v->ms ? v->ms : s; // what is held: the machine's copy, at its rate
+                    int32_t i0 = v->ms ? (int32_t)(v->pos * mscale + 1e-4) : (int32_t)v->pos;
                     if (i0 < 0) i0 = 0;
-                    if (i0 >= s->frames) i0 = s->frames - 1;
-                    reader_edge(rd, -rd->next, s->data[i0 * ch], ch == 2 ? s->data[i0 * 2 + 1] : 0, ch == 2);
+                    if (i0 >= h->frames) i0 = h->frames - 1;
+                    reader_edge(rd, -rd->next, h->data[i0 * ch], ch == 2 ? h->data[i0 * 2 + 1] : 0, ch == 2);
                     v->pos += p->reverse ? -rd_inc : rd_inc;
                     rd->next += rd_period;
                 }
