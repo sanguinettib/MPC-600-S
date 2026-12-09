@@ -22,7 +22,7 @@ With FIXED, sounds on the card are never changed. What the machine would have st
 
 Limits:
 
-- The presets' noise levels and filters are estimates for each kind of machine, not measurements of real units. The MPC preset's emphasis follows MAME's emulation of the MPC60's sound chip; its interpolated pitch follows recordings of a real MPC60.
+- The presets' noise levels and filters are estimates for each kind of machine, not measurements of real units. The MPC preset's emphasis follows the MPC60 service manual's schematic; its interpolated pitch follows the six-point filter table in the MPC60's sound-chip ROMs (as a fitted formula; no ROM data is included), checked against recordings of a real MPC60.
 - FIXED costs several times the processing of NATIVE per voice. This has been measured on a computer only, not on the device.
 - The machine is one global setting, not saved per project.
 

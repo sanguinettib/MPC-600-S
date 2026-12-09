@@ -58,21 +58,36 @@ stored sound (as loaded or recorded, any rate, never modified)
 Presets (figures typical of the kind of machine; none is a measurement, and the noise levels in
 particular are estimates to be tuned by ear):
 
-Pitch (`machine.interp`): STEPPED reads the nearest machine sample; SMOOTH a straight line between
-two (one extra sample remembered per voice). MAME's L4003 reads the nearest sample, but recordings
-of a real MPC60 (Samples From Mars, free pack: an 808 bass drum at three hardware pitches, a 909 tom
-at two, partials scaling together) show no stepping tones: none within about 80 dB of the fundamental,
-where nearest-sample reading gives -57 dB. So the MPC preset is SMOOTH. The same recordings' noise
-floor falls about 15 to 20 dB from 1 kHz to the top, as the emphasis cut would shape it.
+Pitch (`machine.interp`): STEPPED reads the nearest machine sample. SMOOTH is the MPC60's own
+interpolation. The machine's two "voice" ROMs (32K each; one holds the top 8 bits, the other the low
+4 in its upper nibble) are a single table of 12-bit signed numbers, 3 x 4096 of them, indexed in two's
+complement: a symmetric kernel six samples wide at 2048 places per sample. At every place the six
+weights add up to exactly 1944 (half way: 6, -159, 1126, 1124, -159, 6). The kernel is sinc(x) through
+the window 0.43987 + 0.51048 cos(pi x/3) + 0.05497 cos(2 pi x/3) - 0.00532 cos(pi x) to within 2.2
+of 1944; `machine_interp_w` (reader.c) is that formula, rounded and summed as the ROM's (within 4 of
+the ROM, 93% within 1). The ROM itself is not in the repository. Its response: -0.3 dB at 10 kHz,
+-1.9 dB at 15 kHz, -6 dB at 20 kHz, -14 dB at 25 kHz, -29 dB at 30 kHz. Per voice the last six
+machine samples are kept, so a step on costs one new sample, as STEPPED does. MAME's L4003 reads the
+nearest sample; that is not what the chip does. Recordings of a real MPC60 (Samples From Mars, free
+pack: an 808 bass drum at three hardware pitches, a 909 tom at two) agree with the ROM: no stepping
+tones within about 80 dB of the fundamental, where nearest-sample reading gives -57 dB (SMOOTH here:
+-93 dB). The same recordings' noise floor falls 15 to 20 dB from 1 kHz to the top, as the emphasis
+cut shapes it.
 
-Emphasis (`machine.emph`, MPC 12-BIT only) is the MPC60's pre-emphasis pair. The cut is the one-pole
-filter MAME's L4003 emulation runs on every sample of a voice (`MACHINE_DE_*` in reader.h; from the
-MPC3000's code for importing MPC60 sounds), applied per voice on each clock edge, after the pitch
-step. The boost is its exact inverse as six weights a machine period apart (`machine_pre`), folded
-into the input filter's weights, so it costs nothing per sample. Evidence for the MPC60: MAME's
-L4003 (4.12 pitch step at 40 kHz, nearest sample, no interpolation; that filter) and the owner's
-manual (boost on record, cut on playback; "proprietary 12-bit non-linear format"). Not modelled:
-the non-linear format, if it is more than the emphasis; clipping of the boosted signal.
+Emphasis (`machine.emph`, MPC 12-BIT only) is the MPC60's pre-emphasis pair. The service manual's
+block diagram gives the machine's chain: input gain, analog pre-emphasis (M5238P), level, low-pass
+module, sample and hold, PCM77P 16-bit ADC, the L4003 ("custom micro-processor", with its own RAM and
+program ROMs), PCM54HP 16-bit DAC shared by the ten outputs, and on each output an 18 kHz LC low-pass
+then "amp and de-emphasis". The de-emphasis op-amp (ADC board schematic, IC8/IC9) has 47k across
+(6.8k + 1200 pF) in its feedback: a pole at 2.47 kHz, a zero at 19.5 kHz, 18 dB of shelf. Here the
+cut is one pole and one zero at the machine's clock (`MACHINE_DE_*`, within 0.2 dB of that curve to
+18 kHz), applied per voice on each clock edge after the pitch stage, which is equivalent to the
+analog one on the output; the boost is its exact inverse as six weights a machine period apart
+(`machine_pre`), folded into the input filter's weights, so it costs nothing per sample. MAME's
+L4003 has a digital filter of the same kind (from the MPC3000's import code), 1.3 dB shallower.
+Not modelled: the "special non-linear" 12-bit storage format (the converters are 16-bit linear; the
+curve of the stored word is not documented); clipping of the boosted signal; the pre-emphasis
+network's own values (assumed the inverse of the de-emphasis, not read from the schematic).
 
 Out Noise (`machine_hiss` in engine.c) is the machine's output stage: white noise, each side its own,
 made ahead of the Out Filter and added to the mix at the end of `engine_render`, whatever plays. It

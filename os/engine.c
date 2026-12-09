@@ -1076,23 +1076,35 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                     if (rd->mode == READER_FIXED) { // the machine's sample there (4.12 steps are well over the 1e-4)
                         float ml, mr;
                         long mk = (long)(v->pos / mper + 1e-4);
-                        if (rd->memo_k != mk + 1 || rd->memo_gen != e->mach.gen) { // pitched down the same one is asked for again and again
-                            if (e->mach.m.interp && rd->memo2_k == mk + 1 && rd->memo_gen == e->mach.gen) rd->memo[0] = rd->memo2[0], rd->memo[1] = rd->memo2[1];
-                            else machine_sample(&e->mach.m, mbank, s, mk, &rd->memo[0], &rd->memo[1]);
-                            if (rd->memo_gen != e->mach.gen) rd->memo2_k = 0;
-                            rd->memo_k = mk + 1, rd->memo_gen = e->mach.gen;
-                        }
-                        ml = rd->memo[0], mr = rd->memo[1];
-                        if (e->mach.m.interp) { // between this sample and the next, by how far the position is past it
-                            double at = v->pos / mper - (double)mk; // (at its own pitch: nothing, to the last bit)
-                            float f = at <= 1e-6 ? 0 : at >= 1 ? 1 : (float)at;
-                            long nk = (double)(mk + 1) * mper < end ? mk + 1 : mk; // (the last one: held)
-                            if (rd->memo2_k != nk + 1 || rd->memo_gen != e->mach.gen) {
-                                if (nk == mk) rd->memo2[0] = ml, rd->memo2[1] = mr;
-                                else machine_sample(&e->mach.m, mbank, s, nk, &rd->memo2[0], &rd->memo2[1]);
-                                rd->memo2_k = nk + 1;
+                        if (!e->mach.m.interp) {
+                            if (rd->memo_k != mk + 1 || rd->memo_gen != e->mach.gen) { // pitched down the same one is asked for again and again
+                                machine_sample(&e->mach.m, mbank, s, mk, &rd->memo[0], &rd->memo[1]);
+                                rd->memo_k = mk + 1, rd->memo_gen = e->mach.gen;
                             }
-                            ml += f * (rd->memo2[0] - ml), mr += f * (rd->memo2[1] - mr);
+                            ml = rd->memo[0], mr = rd->memo[1];
+                        } else {
+                            // Six of the machine's samples about the position, two before it to three
+                            // after, weighed by how far past the first of the middle pair it is. Those
+                            // already worked out are kept: a step on is one new sample.
+                            double at = v->pos / mper - (double)mk; // (at its own pitch: none, to the last bit)
+                            int ph = at <= 1e-6 ? 0 : (int)(at * MACHINE_INTERP_PHASES);
+                            if (ph >= MACHINE_INTERP_PHASES) ph = MACHINE_INTERP_PHASES - 1;
+                            long base = mk - 2, lastk = (long)((end - 1) / mper), d = base - (rd->win_k - 1);
+                            int from = 0, to = MACHINE_INTERP_TAPS; // the ones to work out
+                            if (rd->win_k && rd->memo_gen == e->mach.gen && d > -MACHINE_INTERP_TAPS && d < MACHINE_INTERP_TAPS) {
+                                if (d > 0) memmove(rd->win[0], rd->win[d], (size_t)(MACHINE_INTERP_TAPS - d) * sizeof rd->win[0]), from = MACHINE_INTERP_TAPS - (int)d;
+                                else if (d < 0) memmove(rd->win[-d], rd->win[0], (size_t)(MACHINE_INTERP_TAPS + d) * sizeof rd->win[0]), to = (int)-d;
+                                else to = 0;
+                            }
+                            for (int j = from; j < to; j++) { // (before the start and past the end: the first and the last, held)
+                                long k = base + j;
+                                k = k < 0 ? 0 : k > lastk ? (lastk < 0 ? 0 : lastk) : k;
+                                machine_sample(&e->mach.m, mbank, s, k, &rd->win[j][0], &rd->win[j][1]);
+                            }
+                            rd->win_k = base + 1, rd->memo_gen = e->mach.gen, rd->memo_k = 0;
+                            const float *w = machine_interp_w[ph];
+                            ml = mr = 0;
+                            for (int j = 0; j < MACHINE_INTERP_TAPS; j++) ml += w[j] * rd->win[j][0], mr += w[j] * rd->win[j][1];
                         }
                         if (e->mach.m.emph) { // the cut, on each sample the voice's clock puts out
                             for (int x = 0; x <= (ch == 2); x++) {

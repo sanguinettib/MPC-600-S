@@ -55,8 +55,32 @@ static void build_emphasis(void) {
     for (int n = 0; n < MACHINE_PRE_TAPS; n++) machine_pre[n] /= sum;
 }
 
+float machine_interp_w[MACHINE_INTERP_PHASES][MACHINE_INTERP_TAPS];
+
+// The six weights for each place between two samples (reader.h): sinc(x) through the window
+// 0.43987 + 0.51048 cos(pi x / 3) + 0.05497 cos(2 pi x / 3) - 0.00532 cos(pi x), x the distance
+// in samples (under 3); then whole numbers adding up to the unit, the odd ones out to the largest.
+static void build_interp(void) {
+    for (int p = 0; p < MACHINE_INTERP_PHASES; p++) {
+        double w[MACHINE_INTERP_TAPS], sum = 0;
+        for (int j = 0; j < MACHINE_INTERP_TAPS; j++) {
+            double x = (double)(j - 2) - (double)p / MACHINE_INTERP_PHASES, a = M_PI * x;
+            double win = fabs(x) >= 3 ? 0 : 0.43987 + 0.51048 * cos(a / 3) + 0.05497 * cos(2 * a / 3) - 0.00532 * cos(a);
+            w[j] = (fabs(a) < 1e-9 ? 1 : sin(a) / a) * win, sum += w[j];
+        }
+        int big = 0, left = MACHINE_INTERP_UNIT;
+        for (int j = 0; j < MACHINE_INTERP_TAPS; j++) {
+            w[j] = floor(w[j] * MACHINE_INTERP_UNIT / sum + 0.5), left -= (int)w[j];
+            if (w[j] > w[big]) big = j;
+        }
+        w[big] += left;
+        for (int j = 0; j < MACHINE_INTERP_TAPS; j++) machine_interp_w[p][j] = (float)(w[j] / MACHINE_INTERP_UNIT);
+    }
+}
+
 static void build_machine(void) {
     build_emphasis();
+    build_interp();
     double i0b = bessel_i0(CLEAN_BETA);
     for (int i = 0; i <= 2 * MACHINE_CROSSINGS * MACHINE_PER; i++) {
         double t = (double)i / MACHINE_PER - MACHINE_CROSSINGS, w = t / MACHINE_CROSSINGS, x = M_PI * t * CLEAN_CUT;

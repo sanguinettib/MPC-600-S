@@ -36,8 +36,8 @@ struct reader {
     float held[2]; // what the DAC holds now
     long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), and its value
     float memo[2];
-    long memo2_k;  // a machine that interpolates: the sample after it, likewise
-    float memo2[2];
+    long win_k;    // a machine that interpolates: the six samples about the position (1 + the first's number; 0 none)
+    float win[6][2];
     float de[2]; // FIXED, a machine with emphasis: the playback cut's state, each side
     unsigned memo_gen; // the machine it was worked out for (the engine counts its changes)
     float ring[2][READER_TAPS * 2]; // each step's part still to come, by output sample, from head on
@@ -63,19 +63,35 @@ enum { MACHINE_IN_CLEAN, MACHINE_IN_ANALOG, MACHINE_IN_OFF, MACHINE_INS };
 // taken off first (machine_analog_near): such a sound has nothing up there for the filter to let
 // through, and a table that reaches up there cannot be read at so few points without the reading
 // itself putting a tone in (the difference of the two rates: 4.1 kHz for 44.1 kHz on 40 kHz).
-// Emphasis, as the MPC60 has it: treble is raised before the converter and cut by as much when a
-// voice plays, after its pitch steps, so the sound comes out level and what the converter and the
-// stepping add comes out duller: 2 dB down at 2 kHz, 8 dB at 7 kHz, 14 dB at the top (at 40 kHz).
-// The cut is the one-pole filter MAME's L4003 (the MPC60's sound chip, by R. Belmont) runs on
-// every sample, there taken from the MPC3000's code for bringing MPC60 sounds in:
-//   s[n] = x[n] + A s[n-1];  y[n] = B0 s[n] + B1 s[n-1]   (at the machine's clock)
-// The raising is its exact inverse, as a few weights a machine period apart (it dies away at once).
-#define MACHINE_DE_A (0x9e227 / 1048576.0)
-#define MACHINE_DE_B0 (0x5b708 / 1048576.0)
-#define MACHINE_DE_B1 (0x645d / 1048576.0)
+// Emphasis, as the MPC60 has it (its service manual's block diagram): an analog treble boost ahead
+// of the converter, and the matching cut on every output after the DAC and its low-pass. The sound
+// comes out level, and what the stored word and the reading add comes out duller. The cut is an
+// op-amp with 47k across (6.8k in series with 1200 pF) in its feedback (ADC board, IC8 and IC9):
+// 3 dB down at 2.47 kHz, levelling off 18 dB down (2.5 dB at 2.2 kHz, 9 dB at 6.7 kHz, 15 dB at
+// 20 kHz). Here it is one pole and one zero at the machine's clock, within 0.2 dB of that curve
+// up to 18 kHz at 40 kHz, on each sample a voice's clock puts out:
+//   s[n] = x[n] + A s[n-1];  y[n] = B0 s[n] + B1 s[n-1]
+// (MAME's L4003 runs a filter of the same kind per voice, 1.3 dB shallower, from the MPC3000's code
+// for bringing MPC60 sounds in.) The boost is its exact inverse, as a few weights a machine period
+// apart (it dies away at once), in the input filter's weights.
+#define MACHINE_DE_A 0.668
+#define MACHINE_DE_B0 1.0
+#define MACHINE_DE_B1 0.035
 #define MACHINE_DE_DC ((MACHINE_DE_B0 + MACHINE_DE_B1) / (1 - MACHINE_DE_A)) // its gain for a steady level: taken out
 #define MACHINE_PRE_TAPS 6
 extern double machine_pre[MACHINE_PRE_TAPS];
+
+// Pitch SMOOTH: the MPC60's way of reading between its samples. Its sound chip (the L4003) weighs
+// six samples, two before the position to three after, by weights it looks up for 2048 places
+// between two samples: 12-bit numbers that add up to 1944 at every place (the two "voice" ROMs,
+// which are that table and nothing else). The table is a sinc through a four-term cosine window;
+// machine_interp_w is that formula, rounded and made to add up as the ROM's are, which gives the
+// ROM's numbers to within 4 of 1944 (93 in 100 to within 1). It lets through all a sample has:
+// 2 dB down at 15 kHz, 6 dB at 20 kHz, and 14 dB at 25 kHz, so images and folding are quiet, not gone.
+#define MACHINE_INTERP_TAPS 6
+#define MACHINE_INTERP_PHASES 2048
+#define MACHINE_INTERP_UNIT 1944
+extern float machine_interp_w[MACHINE_INTERP_PHASES][MACHINE_INTERP_TAPS];
 
 struct machine_kernel {
     const float *tab;
@@ -93,7 +109,7 @@ struct machine {
     int clock_hz, bits, in_filter;
     int compand;  // 8 bits on a curve (mu-law, 255): small steps for quiet sound, large for loud, as the 8-bit machines' converters
     float noise;  // the noise of what is ahead of the converter, RMS, full scale 1 (0: none)
-    int interp; // pitch: 0 the nearest stored sample (stepped), 1 a straight line between two (the MPC60, the 16-bit machines)
+    int interp; // pitch: 0 the nearest stored sample (stepped), 1 six samples through machine_interp_w (the MPC60, the 16-bit machines)
     int emph; // emphasis: treble raised ahead of the converter (MACHINE_PRE), cut again as each voice plays (MACHINE_DE_*)
 };
 

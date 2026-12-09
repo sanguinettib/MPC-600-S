@@ -11798,7 +11798,7 @@ static void test_reader(void) {
             double d0 = 20 * log10(spur[1][0] / spur[0][0]), d1 = 20 * log10(spur[1][1] / spur[0][1]);
             CHECK(d0 < -1.0 && d0 > -3.0 && d1 < -3.5 && d1 > -6.5);
         }
-        // Pitch SMOOTH (the MPC60, the 16-bit machines): a straight line between two stored samples.
+        // Pitch SMOOTH (the MPC60, the 16-bit machines): six stored samples through the MPC60's weights.
         // A low note a semitone down has the stepping's tones near 2.2 kHz with STEPPED (57 dB under
         // it) and nothing to speak of with SMOOTH, as recordings of an MPC60 show; at its own pitch
         // the two are one and the same.
@@ -11826,11 +11826,26 @@ static void test_reader(void) {
                 }
             }
             CHECK(20 * log10(spur[0] / tone[0]) > -62 && 20 * log10(spur[0] / tone[0]) < -52);
-            CHECK(20 * log10(spur[1] / tone[1]) < -95 && tone[1] > 0.3);
+            CHECK(20 * log10(spur[1] / tone[1]) < -85 && tone[1] > 0.3); // (93 dB: what is left is the weights' 12 bits)
             CHECK(memcmp(root[0], root[1], N * sizeof(float)) == 0);
             free(root[0]), free(root[1]);
             engine_init(&e);
             sample_free(t);
+        }
+        // SMOOTH's weights are the MPC60's: at every place between two samples they add up to one
+        // in 1944ths; half way, the six are 6, -159, 1126, 1124, -159, 6 (the ROM's own, to 2);
+        // on a sample, that sample alone.
+        {
+            int ok = 1;
+            for (int p = 0; p < MACHINE_INTERP_PHASES; p++) {
+                double sum = 0;
+                for (int j = 0; j < MACHINE_INTERP_TAPS; j++) sum += machine_interp_w[p][j];
+                ok &= fabs(sum - 1) < 1e-6;
+            }
+            CHECK(ok);
+            static const int HALF[6] = {6, -159, 1126, 1124, -159, 6};
+            for (int j = 0; j < 6; j++) CHECK(fabs(machine_interp_w[1024][j] * MACHINE_INTERP_UNIT - HALF[j]) <= 2);
+            CHECK(machine_interp_w[0][2] == 1 && machine_interp_w[0][3] == 0);
         }
         // Out Noise: the machine's outputs hiss with nothing playing, at the level set whether the
         // Out Filter is in or not, each side its own; and only with Reader FIXED.
