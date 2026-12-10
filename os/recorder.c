@@ -157,22 +157,18 @@ static int kernel_make(struct kernel *k, double fc) {
     return 0;
 }
 
-static float kernel_at(const struct kernel *k, double t) {
-    double p = (t + k->half) * PHASES;
-    if (p < 0 || p >= 2.0 * k->half * PHASES) return 0;
-    int i = (int)p;
-    float f = (float)(p - i);
-    return k->table[i] + f * (k->table[i + 1] - k->table[i]);
-}
-
-// The signal's value at input time `t` (in samples), from its samples around it.
+// The signal's value at input time `t` (in samples), from its samples around it. Every sample's
+// weight is read at the same place between two of the table's entries, PHASES entries on from
+// the one before: the place is worked out once, not for each sample.
 static float value_at(const float *x, long n, const struct kernel *k, double t) {
     long first = (long)floor(t) - k->half + 1, last = (long)floor(t) + k->half;
     if (first < 0) first = 0;
     if (last >= n) last = n - 1;
-    float sum = 0, wsum = 0;
-    for (long i = first; i <= last; i++) {
-        float w = kernel_at(k, (double)i - t);
+    double p = ((double)first - t + k->half) * PHASES; // (above 0: first is over t - half)
+    long at = (long)p, end = 2L * k->half * PHASES;     // the table is for [0, end)
+    float f = (float)(p - (double)at), sum = 0, wsum = 0;
+    for (long i = first; i <= last && at < end; i++, at += PHASES) {
+        float w = k->table[at] + f * (k->table[at + 1] - k->table[at]);
         sum += w * x[i];
         wsum += w;
     }

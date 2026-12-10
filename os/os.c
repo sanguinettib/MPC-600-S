@@ -1966,7 +1966,27 @@ static void draw_wave(struct ui *u, const struct os *s, const struct os_pad *pad
         } else if (w0 + (int64_t)(x + 2) * width / OS_WAVE_W <= 0 || w0 + (int64_t)x * width / OS_WAVE_W >= frames) {
             continue; // before the sound starts or after it ends: blank
         } else {
-            column_peaks(sm, w0 + (int64_t)x * width / OS_WAVE_W, w0 + (int64_t)(x + 2) * width / OS_WAVE_W, &lo, &hi);
+            // Zoomed in: each column's peaks are a scan of its frames, and the page is drawn
+            // again many times a second while the sound plays. Kept until the view or the
+            // sound changes (the sound's whole-width peaks stand for what is in it).
+            static struct {
+                const struct sample *sm;
+                int64_t w0, width;
+                signed char whole_lo[OS_WAVE_W], whole_hi[OS_WAVE_W];
+                unsigned char got[OS_WAVE_W / 2];
+                int lo[OS_WAVE_W / 2], hi[OS_WAVE_W / 2];
+            } kept;
+            if (kept.sm != sm || kept.w0 != w0 || kept.width != width || memcmp(kept.whole_lo, pad->lo, sizeof kept.whole_lo) ||
+                memcmp(kept.whole_hi, pad->hi, sizeof kept.whole_hi)) {
+                kept.sm = sm, kept.w0 = w0, kept.width = width;
+                memcpy(kept.whole_lo, pad->lo, sizeof kept.whole_lo), memcpy(kept.whole_hi, pad->hi, sizeof kept.whole_hi);
+                memset(kept.got, 0, sizeof kept.got);
+            }
+            if (!kept.got[x / 2]) {
+                column_peaks(sm, w0 + (int64_t)x * width / OS_WAVE_W, w0 + (int64_t)(x + 2) * width / OS_WAVE_W, &kept.lo[x / 2], &kept.hi[x / 2]);
+                kept.got[x / 2] = 1;
+            }
+            lo = kept.lo[x / 2], hi = kept.hi[x / 2];
         }
         int inside = x >= start_x && x < end_x;
         // The LCD has one color, so audio outside the zone is drawn dotted.

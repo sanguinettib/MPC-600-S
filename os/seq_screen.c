@@ -1474,6 +1474,19 @@ static void mixer_changed(struct os *s, int t) {
     }
 }
 
+// A mute or solo changed: every track heard or silenced by it, in the engine. (Nothing goes out
+// MIDI: a track's level and pan are as they were. Whether any track is soloed is found once, not
+// for each track.) Caller holds the lock.
+static void mutes_changed(struct os *s) {
+    const struct seq_sequence *q = current(s);
+    int solo = 0;
+    for (int i = 0; i < SEQ_TRACKS && !solo; i++) solo = q->track[i].solo;
+    for (int t = 0; t < SEQ_TRACKS; t++) {
+        const struct seq_track *k = &q->track[t];
+        engine_track_mix(s->engine, t + 1, !k->mute && (!solo || k->solo) ? k->level : 0, k->pan);
+    }
+}
+
 // A mixer control from MIDI CC (0..127): level, pan, the EQ's three gains, mute, solo.
 void seq_mixer_cc(struct os *s, int t, int control, int value) {
     pthread_mutex_lock(&s->seq.lock);
@@ -1488,8 +1501,7 @@ void seq_mixer_cc(struct os *s, int t, int control, int value) {
     case MCC_MUTE: k->mute = value >= 64, all = 1; break;
     case MCC_SOLO: k->solo = value >= 64, all = 1; break;
     }
-    if (all)
-        for (int i = 0; i < SEQ_TRACKS; i++) mixer_changed(s, i);
+    if (all) mutes_changed(s);
     else if (!eq) mixer_changed(s, t);
     pthread_mutex_unlock(&s->seq.lock);
     if (eq) os_eq_push(s, t);
@@ -1601,11 +1613,11 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
     if (!s->mixer_ask && !in->shift) {
         if (input_down(in, IN_B1)) { // <Mute>
             k->mute = !k->mute;
-            for (int i = 0; i < SEQ_TRACKS; i++) mixer_changed(s, i);
+            mutes_changed(s);
         }
         if (input_down(in, IN_B2)) { // <Solo>: on its own, others silenced while any is soloed
             k->solo = !k->solo;
-            for (int i = 0; i < SEQ_TRACKS; i++) mixer_changed(s, i);
+            mutes_changed(s);
         }
     }
     if (in->fader_moved) { // the slider is the channel's level, once it reaches it, so nothing jumps
