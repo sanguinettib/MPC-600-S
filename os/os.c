@@ -1635,10 +1635,13 @@ void os_load_settings(struct os *s) {
     fclose(f);
 }
 
-// Written straight to the card: the MPC can lose power at any moment.
+// Written straight to the card: the MPC can lose power at any moment. To a file beside it that
+// then takes its name, so power lost half way leaves the settings as they were, not half a file.
 static int save_settings(const struct os *s) {
     if (!s->settings_path) return -1;
-    FILE *f = fopen(s->settings_path, "w");
+    char tmp[800];
+    snprintf(tmp, sizeof tmp, "%s.tmp", s->settings_path);
+    FILE *f = fopen(tmp, "w");
     if (!f) return -1;
     fprintf(f, "%s%s\n", SETTING_HOME, s->home_dir);
     const struct midi_settings *m = &s->midi;
@@ -1659,9 +1662,13 @@ static int save_settings(const struct os *s) {
     fprintf(f, "\n%s", SETTING_NOTES);
     for (int p = 0; p < 128; p++) fprintf(f, p ? ",%d" : "%d", seq_pad_note(p));
     fprintf(f, "\n");
-    fflush(f);
+    int bad = fflush(f) != 0 || ferror(f);
     fsync(fileno(f));
-    return fclose(f);
+    if (fclose(f) != 0 || bad) {
+        unlink(tmp);
+        return -1;
+    }
+    return rename(tmp, s->settings_path);
 }
 
 int os_save_settings(const struct os *s) {

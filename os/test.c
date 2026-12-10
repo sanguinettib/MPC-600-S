@@ -4501,6 +4501,20 @@ static void test_live_looper(const char *shot_dir) {
     lp_run(0);
     CHECK(os.lp_state == LP_IDLE && !os.pads[8].s && os.seq.mode != SEQ_STOPPED);
 
+    // A take that ends before its pass does (the recorder out of memory, or stopped from
+    // elsewhere) while IMMEDIATE converts it as it comes in: the job is told to stop, not waited
+    // for (it waits for frames that will not come: the page froze).
+    tap(IN_B3);
+    CHECK(os.lp_state == LP_WAIT);
+    for (int b = 0; b < 20000 && !(os.lp_state == LP_REC && os.lp_job); b++) {
+        lp_block(0);
+        frame(&idle);
+    }
+    CHECK(os.lp_state == LP_REC && os.lp_job);
+    recorder_stop(&os.rec);
+    lp_run(0);
+    CHECK(os.lp_state == LP_IDLE && !os.lp_job && !os.pads[8].s && os.seq.mode != SEQ_STOPPED);
+
     // SAMPLE + pad selects a looping pad to edit without playing it: not with Note Repeat on,
     // not out with Local Mode off, not on a MIDI track, and nothing recorded.
     os.screen = OS_SAMPLE, os.bank = 0, os.selected = 0;
@@ -8996,6 +9010,21 @@ static void test_disk_folders(const char *shot_dir) {
     CHECK(access(p, F_OK) == 0);
     snprintf(p, sizeof p, "%s/exports/MIX01", dir);
     CHECK(access(p, F_OK) != 0); // no folder of tracks
+    // Exported again under the same name: "Replace MIX01?" (it was the new project's question,
+    // and <Yes> cleared everything), and <Yes> exports over it.
+    disk_open(&os, DISK_EXPORT, DISK_MIX_SEQ);
+    snprintf(os.disk_name, sizeof os.disk_name, "MIX01");
+    tap(IN_B3);
+    CHECK(os.disk_ask == 'E');
+    tap(IN_B3); // <Yes>
+    CHECK(os.disk_ask == 0);
+    for (int i = 0; i < 20000 && (os.disk_pending || disk_busy(&os)); i++) {
+        frame(&idle);
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, 0);
+    }
+    snprintf(p, sizeof p, "%s/exports/MIX01.wav", dir);
+    CHECK(access(p, F_OK) == 0 && sq->sequence[0].track[0].count == 1); // exported, and the sequence still there
     char rm[700];
     snprintf(rm, sizeof rm, "rm -rf %s", dir);
     CHECK(system(rm) == 0);
@@ -9394,6 +9423,35 @@ static void test_rename(const char *shot_dir) {
     CHECK(!atomic_load(&os.fx.on) && os.infx_mode == FXM_INPUT && os.fx_cfg[FXM_TRACK].type[0] == FX_OFF &&
           atomic_load(&os.fx.type[0]) == FX_OFF);
     os.screen = OS_MAIN;
+}
+
+// Found by review: a sequence made shorter than where it plays; a song's steps under Undo.
+static void test_review_seq(void) {
+    seq_fresh();
+    struct seq *sq = &os.seq;
+    sq->sequence[0].bars = 8;
+    for (int bar = 0; bar < 8; bar++) seq_add_note(sq, 0, 0, (uint32_t)bar * 384, 0, 100, 24);
+    load_pad(0);
+    seq_play(sq, 1);
+    render(128);
+    pthread_mutex_lock(&sq->lock);
+    sq->pos = 5 * 384 + 10; // in bar 6
+    sq->sequence[0].bars = 4; // (as the Bars field does when no notes are lost... here they are simply left)
+    pthread_mutex_unlock(&sq->lock);
+    engine_kill_all(&e);
+    render(128);
+    render(128);
+    CHECK(sq->pos >= 384 && sq->pos < 384 + 40); // bar 2, a block or two on: not four bars played at once
+    CHECK(voices() <= 1);
+    seq_stop(sq, 1);
+
+    seq_fresh();
+    sq->song[0].nsteps = 2, sq->song[0].step[0].seq = 3, sq->song[0].step[0].reps = 2, sq->song[0].step[1].seq = 4, sq->song[0].step[1].reps = 1;
+    os_undo_save(&os, "Song Step");
+    sq->song[0].nsteps = 1;
+    struct ui u = {.px = px, .now_ms = 1000, .track_led = -1};
+    os_undo(&os, &u);
+    CHECK(sq->song[0].nsteps == 2 && sq->song[0].step[1].seq == 4);
 }
 
 static void test_song(const char *shot_dir) {
@@ -10749,7 +10807,7 @@ static void test_new_project(const char *shot_dir) {
     frame(&in);
     if (shot_dir) write_shot(shot_dir, "load_new");
     tap(IN_B1); // <New>: asked first
-    CHECK(os.disk_ask == 'E' && os.programs[0].pads[0].s);
+    CHECK(os.disk_ask == 'W' && os.programs[0].pads[0].s);
     if (shot_dir) frame(&in), write_shot(shot_dir, "new_project_ask");
     tap(IN_B1); // <No>: nothing changes
     CHECK(os.disk_ask == 0 && os.programs[0].pads[0].s && os.programs[3].s600);
@@ -10762,9 +10820,9 @@ static void test_new_project(const char *shot_dir) {
     CHECK(os.pads == os.programs[0].pads); // the pads are program 1's too
     CHECK(strcmp(os.toast, "New project") == 0);
     tap(IN_B1);
-    CHECK(os.disk_ask == 'E' && !strstr(os.toast, "Autoload")); // no autoload project: <Autoload> does nothing
+    CHECK(os.disk_ask == 'W' && !strstr(os.toast, "Autoload")); // no autoload project: <Autoload> does nothing
     tap(IN_B2);
-    CHECK(os.disk_ask == 'E');
+    CHECK(os.disk_ask == 'W');
     tap(IN_B1);
     // With one saved as AUTOLOAD: <Autoload> gives the power-on project, Input Effects off.
     os_pad_load(&os, 0, constant(44100), "Auto Kick");
@@ -12210,6 +12268,7 @@ int main(int argc, char **argv) {
     test_disk(argc > 1 ? argv[1] : 0);
     test_export_progress(argc > 1 ? argv[1] : 0);
     test_song(argc > 1 ? argv[1] : 0);
+    test_review_seq();
     test_seq_copy(argc > 1 ? argv[1] : 0);
     test_arp_steps(argc > 1 ? argv[1] : 0);
     test_prefs_start();

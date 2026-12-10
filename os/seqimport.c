@@ -141,7 +141,7 @@ int imp_midi_load(struct seq_import *im, const char *path) {
     copy_name(q->name, (const unsigned char *)base, bl < 16 ? bl : 16);
     q->tempo10 = 1200, q->sig_num = 4, q->sig_den = 4, q->bars = 1;
     int got_tempo = 0, got_sig = 0;
-    long p = 8 + (long)(b[4] << 24 | b[5] << 16 | b[6] << 8 | b[7]);
+    long p = 8 + (long)((uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7]); // (unsigned: a length with its top bit set is past the file, not before it)
     for (int tr = 0; tr < ntrk && p + 8 <= n; tr++) {
         if (memcmp(b + p, "MTrk", 4) != 0) break;
         long len = (long)((uint32_t)b[p + 4] << 24 | (uint32_t)b[p + 5] << 16 | (uint32_t)b[p + 6] << 8 | b[p + 7]);

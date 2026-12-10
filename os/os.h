@@ -492,7 +492,7 @@ struct os {
     int disk_page;                // LOAD: 0 the settings (Mode, Type, Into, Clear all), 1 the files (as Load Files)
     int disk_snd3000;             // SAVE .SND: as the MPC 3000 writes one (else the 2000XL's)
     int disk_tracks, disk_mix;    // EXPORT: tracks 0 none, 1 mono, 2 stereo; the mix with Master FX
-    int disk_ask, disk_pending, disk_renaming; // a question up, an action next frame ('S' 'L' 'E' 'D' 'R')
+    int disk_ask, disk_pending, disk_renaming; // a question up ('D' delete, 'P' which program, 'O' replace a sequence, 'C' clear all, 'W' new project, 'T' 'Q' 'U' the import's; 'S' or 'E': replace, then that action), an action next frame ('S' 'L' 'E' 'D' 'R' 'N')
     char disk_name[40];
     struct disk_job *disk_job;    // an export running in the background, or NULL
     struct seq_import *imp;       // a MIDI or MPC file read, its tracks being chosen; or NULL

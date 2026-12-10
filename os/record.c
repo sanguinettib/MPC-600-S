@@ -951,6 +951,7 @@ static struct rec_format lp_format(const struct os *s) {
 
 static struct lp_job *lp_start(void *(*fn)(void *), struct lp_job *j) {
     if (pthread_create(&j->thread, 0, fn, j) != 0) {
+        rec_stream_free(j->st);
         free(j);
         return 0;
     }
@@ -1127,6 +1128,8 @@ void looper_service(struct os *s, struct ui *u) {
     if (s->lp_state == LP_COUNT && seen) s->lp_zero = zero, s->lp_state = LP_REC;
     if (s->lp_state == LP_WAIT && wraps != s->lp_wraps) s->lp_zero = wrap, s->lp_state = LP_REC;
     if (s->lp_state == LP_REC && state != REC_ARMED && state != REC_RECORDING) { // out of memory before the end
+        // (The job is waiting for frames that will not come: told to stop, or the join never ends.)
+        if (s->lp_job) atomic_store(&s->lp_job->cancel, 1);
         sample_free(lp_join(&s->lp_job));
         recorder_discard(r);
         s->lp_state = LP_IDLE;
@@ -1266,7 +1269,8 @@ void record_foot(struct os *s, struct ui *u) {
     if (s->rec_result) {
         os_toast(s, u, "Assign the take first");
     } else if (state == REC_ARMED || state == REC_RECORDING) { // <Stop>
-        recorder_stop(&s->rec);
+        if (s->lp_state != LP_IDLE) looper_abort(s); // (a Live Looper take under way: it, and its job)
+        else recorder_stop(&s->rec);
         if (s->at_running) seq_stop(&s->seq, 1);
         s->at_running = 0;
     } else if (s->lp_state != LP_IDLE) {

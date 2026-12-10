@@ -25,6 +25,7 @@ struct snapshot {
     char names[OS_PROGRAMS][17];
     int s600[OS_PROGRAMS], inst[OS_PROGRAMS];
     struct seq_sequence *seqs; // SEQ_COUNT, their notes and moves copied
+    struct seq_song song[SEQ_SONGS]; // the songs' steps (the Song page's edits are undone too)
 };
 
 static int32_t *copy_onsets(const struct os_pad *p) {
@@ -85,6 +86,7 @@ static struct snapshot *take(struct os *s, const char *label) {
         }
     pthread_mutex_lock(&s->seq.lock);
     memcpy(n->seqs, s->seq.sequence, sizeof(struct seq_sequence) * SEQ_COUNT);
+    memcpy(n->song, s->seq.song, sizeof n->song);
     for (int q = 0; q < SEQ_COUNT; q++)
         for (int t = 0; t < SEQ_TRACKS; t++) {
             struct seq_track *k = &n->seqs[q].track[t];
@@ -162,6 +164,7 @@ static void apply(struct os *s, struct snapshot *n) {
     struct seq_sequence *gone = malloc(sizeof(struct seq_sequence) * SEQ_COUNT);
     if (gone) memcpy(gone, s->seq.sequence, sizeof(struct seq_sequence) * SEQ_COUNT);
     memcpy(s->seq.sequence, n->seqs, sizeof(struct seq_sequence) * SEQ_COUNT);
+    if (!s->seq.song_on) memcpy(s->seq.song, n->song, sizeof n->song); // (not under a song that is playing)
     for (int i = 0; i < 256; i++) s->seq.rec[i].open = 0;
     pthread_mutex_unlock(&s->seq.lock);
     if (gone) free_seqs(gone);

@@ -882,7 +882,7 @@ static void fire_note(struct seq *s, const struct block *b, double ticks_in, dou
         s->recq[s->nrecq].tick = (uint32_t)seq_tick;
         s->recq[s->nrecq].seq = s->current;
         s->recq[s->nrecq].track = s->track;
-        s->recq[s->nrecq].note = s->rep[i].channel > 0 ? note + add : note;
+        s->recq[s->nrecq].note = s->rep[i].channel > 0 ? (note + add < 0 ? 0 : note + add > 127 ? 127 : note + add) : note; // (as it was played: inside 0..127)
         s->recq[s->nrecq].vel = vel;
         s->recq[s->nrecq].dur = len;
         s->recq[s->nrecq].tune = s->rep[i].channel > 0 ? s->rep[i].tune : tune;
@@ -1073,6 +1073,10 @@ void seq_audio_block(void *ctx, struct engine *e, int frames) {
             continue;
         }
         double length = seq_length(q);
+        // The sequence made shorter while it plays (its bars, its time signature, an undo), to
+        // before where it is: the same place in the shorter one. (Left past the end, the ticks
+        // over would all be played in this one block.)
+        if (s->pos >= length) s->pos = fmod(s->pos, length);
         double end = s->pos + remain < length ? s->pos + remain : length;
         if (s->sync_send) // MIDI clock: 24 a beat, every 4 of our ticks
             for (double t = ceil(s->pos / 4) * 4; t < end; t += 4) send1(s, 0xf8);
@@ -1128,10 +1132,18 @@ static void send_programs(struct seq *s) {
     }
 }
 
+// A note recorded ahead of the play position is not played in that pass (it was heard live).
+// One the last run never reached is still marked so: not into the next run.
+static void clear_fresh(struct seq_sequence *q) {
+    for (int t = 0; t < SEQ_TRACKS; t++)
+        for (int i = 0; i < q->track[t].count; i++) q->track[t].notes[i].fresh = 0;
+}
+
 void seq_play(struct seq *s, int from_start) {
     pthread_mutex_lock(&s->lock);
     if (s->mode == SEQ_STOPPED) {
         const struct seq_sequence *q = &s->sequence[s->current];
+        clear_fresh(&s->sequence[s->current]);
         s->sync_clocks = 0, s->sync_played = 0; // Sync RECEIVE: counted from here
         if (from_start || s->pos < 0 || s->pos >= seq_length(q)) s->pos = 0;
         int target = s->rec_arm == REC_ARM_REC ? SEQ_RECORDING
@@ -1168,6 +1180,7 @@ void seq_restart(struct seq *s) {
 void seq_play_count_in(struct seq *s, int bars) {
     pthread_mutex_lock(&s->lock);
     const struct seq_sequence *q = &s->sequence[s->current];
+    clear_fresh(&s->sequence[s->current]);
     s->rec_arm = REC_ARM_OFF;
     s->count_target = SEQ_PLAYING;
     s->mode = SEQ_COUNT_IN;

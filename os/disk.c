@@ -330,6 +330,18 @@ static int remove_tree(const char *path) {
     return unlink(path);
 }
 
+// A save over: written, so it is put on the card now and what it replaced (put aside) goes; or
+// not, so what there is of it goes and what it replaced comes back.
+static void save_done(const char *path, const char *aside, int rc) {
+    if (rc == 0) {
+        sync();
+        if (aside[0]) remove_tree(aside);
+    } else if (aside[0]) {
+        remove_tree(path);
+        rename(aside, path);
+    }
+}
+
 // ---- Sounds, programs, sequences ----
 
 struct sound_list {
@@ -480,7 +492,8 @@ static void write_track(struct bin *b, const struct seq_track *k) {
 static void read_track(struct bin *b, struct seq_track *k) {
     int32_t f[12] = {TRACK_DRUM, 1, 0, 100, 100, 0, 0, 0, 0, 0, 0, 0};
     rints(b, f, 12);
-    k->type = f[0], k->on = f[1], k->channel = f[2], k->vel_pct = f[3], k->level = f[4], k->pan = f[5];
+    // (A damaged file: nothing out of range gets to the audio thread, which indexes by these.)
+    k->type = f[0] == TRACK_MIDI ? TRACK_MIDI : TRACK_DRUM, k->on = f[1], k->channel = clampi(f[2], 0, 16), k->vel_pct = clampi(f[3], 1, 200), k->level = clampi(f[4], 0, 100), k->pan = clampi(f[5], -50, 50);
     k->mute = f[6], k->solo = f[7], k->program = f[8], k->kit = clampi(f[9], 0, OS_PROGRAMS - 1);
     k->usb_out = clampi(f[10], 0, ENGINE_OUT_CODES - 1), k->usb_vol_cut = clampi(f[11], 0, 100);
     rints(b, &k->eq, (int)(sizeof k->eq / 4));
@@ -499,8 +512,8 @@ static void read_track(struct bin *b, struct seq_track *k) {
         int32_t v[5] = {0};
         rints(b, v, 5);
         if (k->notes)
-            k->notes[k->count++] = (struct seq_note){.tick = (uint32_t)v[0], .dur = (uint16_t)v[1], .note = (uint8_t)v[2],
-                                                     .vel = (uint8_t)v[3], .tune = (int8_t)v[4]};
+            k->notes[k->count++] = (struct seq_note){.tick = (uint32_t)v[0], .dur = (uint16_t)v[1], .note = (uint8_t)clampi(v[2], 0, 127),
+                                                     .vel = (uint8_t)clampi(v[3], 0, 127), .tune = (int8_t)v[4]};
     }
     n = r32(b);
     if (!b->ok || n < 0 || n > 1 << 22) {
@@ -637,6 +650,7 @@ int disk_project_load(struct os *s, const char *dir) {
             free(spare.notes), free(spare.autos);
         }
     }
+    int whole = b.ok; // the programs, sounds and sequences were all there (what follows, an older project may not have)
     int nsongs = r32(&b);
     for (int g = 0; g < nsongs && b.ok; g++) {
         struct seq_song tmp = {0}, *song = g < SEQ_SONGS ? &sq->song[g] : &tmp;
@@ -685,7 +699,7 @@ int disk_project_load(struct os *s, const char *dir) {
     free(sounds);
     s->eq_seq = -1; // every track's EQ and sends to the engine, next frame
     s->selected = 0;
-    return 0;
+    return whole ? 0 : -1; // a file cut short: what could be read is in memory, and the load says it failed
 }
 
 // Clear all: everything a project holds goes, as at power-on: playing stopped, every pad, sound,
@@ -1706,7 +1720,16 @@ static void perform(struct os *s, struct ui *u, int action) {
             make_dirs(dir);
         }
         item_path(s, t, name, path, sizeof path);
-        if (!is_sound(t) && t != DISK_SETTINGS && t != DISK_FX) remove_tree(path); // replaced whole
+        // Replaced whole. What is there already is put aside (NAME.old) until the new one is
+        // written, and comes back if it could not be: the card full, or the power gone half way
+        // (then NAME.old is what is left). Not the XPM and MPC project saves: theirs is a folder
+        // beside `path`, and `path` a file of the same name that is not theirs to delete.
+        char aside[720] = "";
+        if (!is_sound(t) && t != DISK_SETTINGS && t != DISK_FX && t != DISK_XPM && t != DISK_MPCPRJ && access(path, F_OK) == 0) {
+            snprintf(aside, sizeof aside, "%s.old", path);
+            remove_tree(aside);
+            if (rename(path, aside) != 0) aside[0] = 0, remove_tree(path);
+        }
         switch (t) {
         case DISK_PROJECT: case DISK_AUTOLOAD: rc = disk_project_save(s, path); break;
         case DISK_PROGRAM: rc = disk_program_save(s, s->disk_which, path); break;
@@ -1737,6 +1760,7 @@ static void perform(struct os *s, struct ui *u, int action) {
                 else snprintf(msg, sizeof msg, "Saved: %s", nm);
                 snprintf(s->disk_last_saved[t], sizeof s->disk_last_saved[0], "%s", nm);
                 os_toast(s, u, msg);
+                save_done(path, aside, 0);
                 list_files(s);
                 return;
             }
@@ -1752,6 +1776,7 @@ static void perform(struct os *s, struct ui *u, int action) {
                 xl_name(name, nm, sizeof nm);
                 snprintf(s->disk_last_saved[t], sizeof s->disk_last_saved[0], "%s", nm);
                 os_toast(s, u, msg);
+                save_done(path, aside, 0);
                 list_files(s);
                 return;
             }
@@ -1771,6 +1796,7 @@ static void perform(struct os *s, struct ui *u, int action) {
                 snprintf(msg, sizeof msg, "Saved %.16s, %d WAVs", name, n);
                 snprintf(s->disk_last_saved[t], sizeof s->disk_last_saved[0], "%s", name);
                 os_toast(s, u, msg);
+                save_done(path, aside, 0);
                 list_files(s);
                 return;
             }
@@ -1786,12 +1812,14 @@ static void perform(struct os *s, struct ui *u, int action) {
                 if (dropped) snprintf(msg, sizeof msg, "Saved; %d left out (no room)", dropped);
                 else snprintf(msg, sizeof msg, "Saved %d pgm, %d seq", pg, sq);
                 os_toast(s, u, msg);
+                save_done(path, aside, 0);
                 list_files(s);
                 return;
             }
             break;
         }
         }
+        save_done(path, aside, rc);
         snprintf(msg, sizeof msg, rc == 0 ? "Saved: %.16s" : "Could not save %.10s", t == DISK_AUTOLOAD ? "AUTOLOAD" : name);
         if (rc == 0 && t != DISK_AUTOLOAD) snprintf(s->disk_last_saved[t], sizeof s->disk_last_saved[0], "%s", name);
     } else if (action == 'L') { // load
@@ -2273,14 +2301,14 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
                 }
             }
         }
-        if (input_down(in, IN_B3) && s->disk_ask == 'E') { // <New>: an empty project
+        if (input_down(in, IN_B3) && s->disk_ask == 'W') { // <New>: an empty project
             disk_new_project(s);
             s->disk_ask = 0;
             os_toast(s, u, "New project");
             lcd_rule(u, BOTTOM_ROW, 0);
             return;
         }
-        if (input_down(in, IN_B2) && s->disk_ask == 'E' && has_autoload(s)) { // <Autoload>: as at power-on
+        if (input_down(in, IN_B2) && s->disk_ask == 'W' && has_autoload(s)) { // <Autoload>: as at power-on
             disk_new_project(s);
             disk_autoload(s);
             infx_power_on(s); // Input Effects start off, as at power-on
@@ -2295,7 +2323,7 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
         } else if (input_down(in, IN_B3)) s->disk_pending = s->disk_ask == 'P' || s->disk_ask == 'O' ? 'L' : s->disk_ask, s->disk_ask = 0;
         lcd_text(u, 0, KEY_ROW, s->disk_ask == 'P' ? "<Cancel>" : "<No>");
         if (s->disk_ask == 'P' && s->disk_type != DISK_ARP) lcd_text(u, 9, KEY_ROW, "<To Empty>");
-        if (s->disk_ask == 'E' && has_autoload(s)) lcd_text(u, 7, KEY_ROW, "<Autoload>");
+        if (s->disk_ask == 'W' && has_autoload(s)) lcd_text(u, 7, KEY_ROW, "<Autoload>");
         lcd_text(u, 21, KEY_ROW, "<Yes>");
         lcd_rule(u, TITLE_ROW, "Save/Load");
         char q[48];
@@ -2304,7 +2332,7 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
         else if (s->disk_ask == 'P') snprintf(q, sizeof q, "Load into Program %02d?", s->disk_which + 1);
         else if (s->disk_ask == 'O') snprintf(q, sizeof q, "Replace Seq %02d?", s->disk_which + 1);
         else if (s->disk_ask == 'C') snprintf(q, sizeof q, "Clear all, then load?");
-        else if (s->disk_ask == 'E') snprintf(q, sizeof q, "Start a new project?");
+        else if (s->disk_ask == 'W') snprintf(q, sizeof q, "Start a new project?");
         else snprintf(q, sizeof q, "Replace %.16s?", s->disk_name);
         lcd_center(u, 6, q);
         if (s->disk_ask == 'D') lcd_center(u, 8, "This cannot be undone");
@@ -2312,7 +2340,7 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
             lcd_center(u, 8, "Programs, sounds, sequences");
             lcd_center(u, 9, "and songs are cleared");
         }
-        if (s->disk_ask == 'E') {
+        if (s->disk_ask == 'W') {
             lcd_center(u, 8, "Everything in memory is");
             lcd_center(u, 9, "cleared, as at power-on");
             lcd_center(u, 10, "(settings are kept)");
@@ -2351,7 +2379,7 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
         }
     } else if (m == DISK_LOAD) {
         if (input_down(in, IN_B3)) s->disk_page = 1, list_files(s); // <Browse>: the files
-        if (input_down(in, IN_B1)) s->disk_ask = 'E';                 // <New>: an empty project, asked first
+        if (input_down(in, IN_B1)) s->disk_ask = 'W';                 // <New>: an empty project, asked first ('W': 'E' is an export's Replace?)
     } else if (m != DISK_LOAD && s->disk_type != DISK_AUTOLOAD && input_down(in, IN_B1)) { // <New Dir>
         snprintf(s->disk_keep, sizeof s->disk_keep, "%s", s->disk_name);
         snprintf(s->disk_name, sizeof s->disk_name, "FOLDER");
