@@ -51,9 +51,9 @@ stored sound (as loaded or recorded, any rate, never modified)
 | Input filter | In Filter | ANALOG, CLEAN, OFF | The anti-aliasing filter ahead of the ADC |
 | Input noise | In Noise | OFF, -96 to -54 dB | The hiss of the input stage, added after the filter and before the rounding: it dithers the converter, and it is frozen into the sound (a hash of k) |
 | Converter | Bits | 8 COMP, 8-16 | Its word. Linear, or 8 bits mu-law (255) as the companding DACs of the 8-bit machines. Rounded at the sound's own level, before the note's volume, as a DAC ahead of a VCA |
-| Clock | Clock | 8.0-48.0 kHz | The machine's one sampling rate. Pitch is a 4.12 step through the machine's samples, never smoothed: they are dropped or repeated |
+| Clock | Clock | 8.0-48.0 kHz | The machine's one sampling rate. Pitch is a 4.12 step through the machine's samples: STEPPED drops or repeats them, SMOOTH weighs six (Pitch, below) |
 | Output | Out Filter | ON, OFF | The reconstruction filter; OFF leaves the hold's images |
-| All of it | Machine | four presets, or CUSTOM | One choice that sets the five fields above |
+| All of it | Machine | four presets, or CUSTOM | One choice that sets every field of the machine |
 
 Presets (figures typical of the kind of machine; none is a measurement, and the noise levels in
 particular are estimates to be tuned by ear):
@@ -104,8 +104,9 @@ does not depend on velocity (In Noise does: it is in the stored sample) and is h
 | MPC 12-BIT (default) | 40 kHz | 12 | ANALOG | -76 dB | ON | -84 dB | ON | SMOOTH |
 | LATE 16-BIT | 44.1 kHz | 16 | CLEAN | -90 dB | ON (nothing to do at this clock) | -94 dB | OFF | SMOOTH |
 
-A SMOOTH (interpolating) pitch was built and removed (2026-12-09): the stepped pitch is what these
-machines did, and its aliasing is part of the sound.
+An earlier SMOOTH (a generic interpolation) was built and removed on 2026-12-09, on the belief that
+every one of these machines stepped. The MPC60's ROMs and recordings then showed that it does not:
+the present SMOOTH is its own six-point filter, and STEPPED stays for the machines that did step.
 
 Why computing machine sample k on demand is right, not merely convenient:
 

@@ -550,7 +550,8 @@ void levels_frame(struct os *s, struct ui *u, const struct input *in) {
         case LV_ROOT: s->levels_root = s->levels_root + d < 0 ? 0 : s->levels_root + d >= OS_PADS ? OS_PADS - 1 : s->levels_root + d; break;
         }
     }
-    tune = s->levels_type == LEVELS_TUNE;
+    tune = s->levels_type == LEVELS_TUNE, n = tune ? 4 : 3; // (the wheel may just have changed the type)
+    if (s->cursor_levels >= n) s->cursor_levels = 0;
     lcd_text(u, 0, KEY_ROW, "<Velocity>");
     lcd_text(u, 11, KEY_ROW, "<Tune>");
     lcd_text(u, 20, KEY_ROW, "<Exit>");

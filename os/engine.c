@@ -822,11 +822,11 @@ static double synth_pitch(struct voice *v, int bend, int mod, int frames, float 
     return semis;
 }
 
-// Pitch as the MPC60 plays it (its L4003 chip, as MAME's reverse engineering has it): the step
-// through the sound in 4.12 fixed point (a 4096th of a sample), and each output the stored sample
-// at or before the position, held, never blended with the next. Gritty: pitched up it aliases,
-// pitched down it steps. (Sampling's own Pitch, before a sound is stored, is high quality: see
-// recorder.c.)
+// Pitch, NATIVE and a machine's STEPPED: the step through the sound in 4.12 fixed point (a 4096th
+// of a sample), as the MPC60's L4003 chip counts it, and each output the stored sample at or
+// before the position, held, never blended with the next. Gritty: pitched up it aliases, pitched
+// down it steps. (MAME's L4003 reads this way. The chip itself weighs six samples: a machine's
+// SMOOTH, reader.h. Sampling's own Pitch, before a sound is stored, is high quality: recorder.c.)
 #define PITCH_STEPS 4096
 
 // The machine's input filter as rows of weights for one pair of rates (engine.h): made when a
@@ -992,6 +992,7 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
     struct reader *rd = &v->rd;
     const struct machine_bank *mbank = 0;
     double rloop = loop, rd_period = 1, rd_inc = 1, mper = 1; // mper: the sound's frames to one of the machine's samples
+    long mloop = 0; // FIXED, a loop going forward: its length in the machine's samples
     if (rd->mode == READER_VARIABLE) {
         rd_inc = step > READER_MAX_EDGES ? ceil(step / READER_MAX_EDGES) : 1;
         rd_period = rd_inc / step;
@@ -1009,6 +1010,7 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
         double turns = floor((end - loop) / mper + 0.5);
         rloop = end - (turns < 1 ? 1 : turns) * mper;
         if (rloop < start) rloop = loop;
+        else if (p->loop_on && !p->reverse) mloop = turns < 1 ? 1 : (long)turns;
     }
     float vol = (float)p->volume / 100.0f;
     float mix = (100.0f - (float)v->track_cut) / 100.0f; // the track mixer's level, on the same curve
@@ -1098,6 +1100,7 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                             }
                             for (int j = from; j < to; j++) { // (before the start and past the end: the first and the last, held)
                                 long k = base + j;
+                                while (mloop && (double)k * mper >= end) k -= mloop; // past a loop's end: its start again
                                 k = k < 0 ? 0 : k > lastk ? (lastk < 0 ? 0 : lastk) : k;
                                 machine_sample(&e->mach.m, mbank, s, k, &rd->win[j][0], &rd->win[j][1]);
                             }

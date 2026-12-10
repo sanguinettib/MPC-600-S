@@ -6,7 +6,7 @@ Sampler and sequencer OS for the **Akai MPC Sample**, based on the design of the
 
 ## This fork
 
-This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. To try them without compiling, download **[MPC-600-S-OS-v2.1C-fork.1.zip](https://github.com/sanguinettib/MPC-600-S/releases/download/v2.1C-fork.1/MPC-600-S-OS-v2.1C-fork.1.zip)** ([release notes](https://github.com/sanguinettib/MPC-600-S/releases/tag/v2.1C-fork.1)) and install it as described under Install. The Download section further down is the original's: its manual, Quick Start and Stems models are in the [original releases](https://github.com/LA-2500/MPC-600-S/releases), and the OS there does not include these features.
+This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. To try them without compiling, download **[MPC-600-S-OS-v2.1C-fork.2.zip](https://github.com/sanguinettib/MPC-600-S/releases/download/v2.1C-fork.2/MPC-600-S-OS-v2.1C-fork.2.zip)** ([release notes](https://github.com/sanguinettib/MPC-600-S/releases/tag/v2.1C-fork.2)) and install it as described under Install. The Download section further down is the original's: its manual, Quick Start and Stems models are in the [original releases](https://github.com/LA-2500/MPC-600-S/releases), and the OS there does not include these features.
 
 Tested only on an MPC Sample with stock firmware 1.3.
 
@@ -76,7 +76,7 @@ Help for the current page: **SHIFT + SAMPLE REC**. Procedure and troubleshooting
 | Multisampling | Auto Sampler (you play each note; pitch detected, mapped by pitch and velocity on completion); Auto Map from file names and pitch detection (YIN); Root Auto-Detect for S600 sounds |
 | Live Looper | One-pass takes dropped onto pads while the sequence keeps looping; layers without stopping; delete last take; conversion during the pass (IMMEDIATE) or after the first loop (AFTER 1ST LOOP), bit-identical either way; MIDI footswitch start/stop (AUDIO REC) |
 | Footswitch | Any MIDI channel and CC, learned from one press; polarity worked out automatically (AUTO), or set |
-| Recording defaults | Global start values on Additional Settings 2: sample rate (29.76 kHz; slider rates or SET to any), bit rate (12), anti-aliasing, normalize, Input Thru, mode |
+| Recording defaults | Global start values on Additional Settings 4: sample rate (29.76 kHz; slider rates or SET to any), bit rate (12), anti-aliasing, normalize, Input Thru, mode |
 | Editing | Trim, loop, zones (pad marks, equal regions, or TRANSIENT: a zone at every drum hit), warp, S-series timestretch, print effects; audio tracks; resampling |
 | Stem separation | Open-Unmix UMX-HQ on device: drums, bass, vocals, music; up to 20 s per sound |
 | Effects | Input, track send and pad effects (reverb, delay, modulation, drive, amp and cabinet, EQ); insert effects in any track's channel (8 slots shared across tracks, weighted by measured cost: reverb 4, amps/delays/modulation 2, EQ/dynamics/drive 1); track mixer with EQ; master EQ and compression; live CPU meter |

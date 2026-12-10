@@ -2423,7 +2423,9 @@ static unsigned pads_with_sound(struct os *s) {
     // play the program's sounds whatever the track; an S600 program's pads are notes of one sound.
     int tracks = bank_of_tracks(s) || s->screen == OS_SENDS || s->screen == OS_INSERT || (s->screen == OS_OUTS && s->outs_by_track);
     int midi = type == TRACK_MIDI && s->screen != OS_SAMPLE && s->screen != OS_LOOP && s->screen != OS_S600;
-    int sounds = !(tracks || midi || s->levels_on || os_plays_s600(s)); // each pad is its own sound
+    // On Song and Copy Sequence a pad is a sequence, on Pattern Edit a note or a step.
+    int other = s->screen == OS_SONG || s->screen == OS_SEQCOPY || s->screen == OS_ARPEDIT;
+    int sounds = !(tracks || midi || other || s->levels_on || os_plays_s600(s)); // each pad is its own sound
     // The selected pad shows only on the pages that work on it: its settings, its loop, its zones
     // and warp, loading or recording a sound onto it, printing its effects.
     int on_pad = s->screen == OS_SAMPLE || s->screen == OS_LOOP || s->screen == OS_ZONES || s->screen == OS_WARP || s->screen == OS_BROWSER ||

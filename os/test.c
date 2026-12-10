@@ -185,7 +185,7 @@ static double reader_block_us(int mode, int clock, int in_filter, int semi) {
     engine_set_reader(&w, mode, clock, 12);
     engine_set_machine(&w, in_filter, 0, 1, 0, 0, 0, 0);
     struct sample *snd = sample_new(44100 * 4, 2, 44100);
-    for (int i = 0; i < snd->frames * 2; i++) snd->data[i] = (float)((i * 7919) % 2000 - 1000) / 4000.0f;
+    for (int i = 0; i < snd->frames * 2; i++) snd->data[i] = (float)((int)((unsigned)i * 7919u % 2000u) - 1000) / 4000.0f;
     struct pad_params p = params(snd->frames);
     p.semi = semi, p.volume = 20;
     for (int v = 0; v < ENGINE_VOICES; v++) engine_note_on_key(&w, v, 100, 0, snd, &p);
@@ -3735,7 +3735,7 @@ static void test_pitch_mpc60(void) {
         int stored = 1;
         for (int i = 20; i < 250; i++) stored &= fabsf(out[i * 2] - sm->data[(int)(i * step)] * g) < 1e-4f;
         CHECK(stored);
-        engine_kill_all(&e);
+        engine_init(&e); // (no voice left fading on the sound)
         sample_free(sm);
     }
 }
@@ -4285,7 +4285,7 @@ static void test_record_page(const char *shot_dir) {
     os.seq.metronome = METRO_OFF;
     tap(IN_SAMPLE_REC);
     CHECK(os.screen == OS_RECORD && os.record_page == 0 && os.cursor_record == 0);
-    // Every recording page starts as Additional Settings 2 says: 29.76 kHz, 12 bits, AA and
+    // Every recording page starts as Additional Settings 4 says: 29.76 kHz, 12 bits, AA and
     // Normalize on, STEREO, Input Thru on.
     for (int p = 0; p < 6; p++)
         if (p != 3)
@@ -6238,7 +6238,7 @@ static void test_fx_all(void) {
             fx_set(f, type);
             if (setting) for (int k = 0; k < 3; k++) f->p[k] = setting == 1 ? 0 : 127;
             fx_signal(b, N);
-            for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, 128);
+            for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, N - i < 128 ? N - i : 128);
             int finite = 1;
             float peak = 0;
             for (int i = 0; i < N * 2; i++) {
@@ -6292,7 +6292,7 @@ static void test_fx_all(void) {
             f->p[0] = 127;
             memset(r, 0, sizeof(float) * L * 2);
             for (int i = 0; i < 2205; i++) r[i * 2] = r[i * 2 + 1] = 0.8f * sinf(i * 0.2f);
-            for (int i = 0; i < L; i += 128) fx_process(f, r + i * 2, 128);
+            for (int i = 0; i < L; i += 128) fx_process(f, r + i * 2, L - i < 128 ? L - i : 128);
             float tail = rms(r, L - 22050, L);
             CHECK(tail < 0.0001f); // below -80 dB
             if (tail >= 0.0001f) printf("  %s still ringing: %g\n", fx_name(type), tail);
@@ -6308,7 +6308,7 @@ static void test_fx_all(void) {
     CHECK(strcmp(v, "1/4") == 0);
     memset(b, 0, sizeof b);
     b[0] = b[1] = 1;
-    for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, 128);
+    for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, N - i < 128 ? N - i : 128);
     int at = 0;
     for (int i = 1000; i < N; i++)
         if (fabsf(b[i * 2]) > fabsf(b[at * 2]) || at == 0) at = i;
@@ -6320,7 +6320,7 @@ static void test_fx_all(void) {
         float a = i < N / 2 ? 0.8f : 0.08f, x = a * sinf(2 * 3.14159f * 220 * i / 44100.0f);
         b[i * 2] = b[i * 2 + 1] = x;
     }
-    for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, 128);
+    for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, N - i < 128 ? N - i : 128);
     float loud = rms(b, N / 4, N / 2), quiet = rms(b, N * 3 / 4, N);
     CHECK(loud / quiet < 5); // 20 dB in, much less out
 
@@ -6330,7 +6330,7 @@ static void test_fx_all(void) {
         float x = i < N / 2 ? 0.5f * sinf(2 * 3.14159f * 220 * i / 44100.0f) : 0.001f * ((i * 7919 % 200) / 100.0f - 1);
         b[i * 2] = b[i * 2 + 1] = x;
     }
-    for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, 128);
+    for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, N - i < 128 ? N - i : 128);
     CHECK(rms(b, N * 3 / 4, N) < 0.0001f);
     fx_free(f);
 
@@ -6344,7 +6344,7 @@ static void test_fx_all(void) {
         for (int k = 0; k < 3; k++) atomic_store(&c.p[i][k], fx_param_default(heavy[i], k));
     }
     fx_signal(b, N);
-    for (int i = 0; i < N; i += 128) fx_chain_process(&c, b + i * 2, 128);
+    for (int i = 0; i < N; i += 128) fx_chain_process(&c, b + i * 2, N - i < 128 ? N - i : 128);
     int finite = 1;
     for (int i = 0; i < N * 2; i++) finite &= isfinite(b[i]) != 0;
     CHECK(finite);
@@ -6614,9 +6614,9 @@ static void test_eq_category(const char *shot_dir) {
     for (int i = 0; i < N; i++) lo[i * 2] = lo[i * 2 + 1] = 0.1f * sinf(2 * 3.14159f * 50 * i / 44100.0f),
                                 mid[i * 2] = mid[i * 2 + 1] = 0.1f * sinf(2 * 3.14159f * 400 * i / 44100.0f);
     fx_set(f, FX_EQ_KICK);
-    for (int i = 0; i < N; i += 128) fx_process(f, lo + i * 2, 128);
+    for (int i = 0; i < N; i += 128) fx_process(f, lo + i * 2, N - i < 128 ? N - i : 128);
     fx_set(f, FX_EQ_KICK);
-    for (int i = 0; i < N; i += 128) fx_process(f, mid + i * 2, 128);
+    for (int i = 0; i < N; i += 128) fx_process(f, mid + i * 2, N - i < 128 ? N - i : 128);
     float before = 0.1f / sqrtf(2);
     CHECK(rms(lo, N / 2, N) > before * 1.3f && rms(mid, N / 2, N) < before * 0.65f);
     if (!(rms(lo, N / 2, N) > before * 1.3f)) printf("  kick sub %g mid %g of %g\n", rms(lo, N / 2, N), rms(mid, N / 2, N), before);
@@ -7138,6 +7138,7 @@ static void test_help_and_locate(const char *shot_dir) {
         CHECK(help_open(&os, 0) == 1);
         os.screen = os.help_return;
     }
+    CHECK(help_cut() == 0); // no section's text is cut short
     if (getenv("HELP_DUMP")) { // every help page, as laid out
         int all[] = {OS_SAMPLE, OS_LOOP, OS_S600, OS_LEVELS, OS_MIXER, OS_EQ, OS_REPEAT, OS_ZONES, OS_PROGRAM, OS_TC, OS_METRO,
                      OS_ERASE, OS_MIDI, OS_CCMAP, OS_PADNOTES, OS_PRINT, OS_INFX, OS_SENDS, OS_MASTER, OS_MUTE, OS_SONG, OS_STEP,
@@ -8310,7 +8311,7 @@ static void test_master_fx(const char *shot_dir) {
     master_process(m, b, N);
     CHECK(memcmp(a, b, sizeof a) == 0); // off is a true bypass
     atomic_store(&m->comp, MCOMP_DBX);
-    for (int i = 0; i < N; i += 128) master_process(m, b + i * 2, 128);
+    for (int i = 0; i < N; i += 128) master_process(m, b + i * 2, N - i < 128 ? N - i : 128);
     float r_in = rms(a, N / 2, N), r_out = rms(b, N / 2, N);
     float gr = 20 * log10f(r_in / r_out);
     CHECK(gr > 2.0f && gr < 4.5f); // 6 dB over at 2:1: about 3 dB down
@@ -8319,12 +8320,12 @@ static void test_master_fx(const char *shot_dir) {
     for (int i = 0; i < N; i++) a[i * 2] = a[i * 2 + 1] = 0.1f * sinf(2 * 3.14159f * 25 * i / 44100.0f);
     memcpy(b, a, sizeof b);
     atomic_store(&m->comp, MCOMP_OFF), atomic_store(&m->eq_on, 1), atomic_store(&m->low_atten, 0);
-    for (int i = 0; i < N; i += 128) master_process(m, b + i * 2, 128);
+    for (int i = 0; i < N; i += 128) master_process(m, b + i * 2, N - i < 128 ? N - i : 128);
     CHECK(rms(b, N / 2, N) > rms(a, N / 2, N) * 1.2f); // knob 2: about +2.7 dB down low
     // Vinyl Sim: bounded, and it moves the sound.
     atomic_store(&m->eq_on, 0), atomic_store(&m->comp, MCOMP_VINYL);
     atomic_store(&m->vinyl[1], 100);
-    for (int i = 0; i < N; i += 128) master_process(m, b + i * 2, 128);
+    for (int i = 0; i < N; i += 128) master_process(m, b + i * 2, N - i < 128 ? N - i : 128);
     int ok = 1;
     for (int i = 0; i < N * 2; i++) ok &= isfinite(b[i]) && fabsf(b[i]) <= 1.0f;
     CHECK(ok);
@@ -12068,6 +12069,24 @@ static void test_reader(void) {
         engine_note_on(&e, 0, 127, s, &p);
         o = render_long(4096);
         CHECK(level_at(o + 512, 2048, 2976) > 0.4 && voices() == 0);
+        free(o);
+        engine_init(&e);
+        sample_free(s);
+    }
+    // A machine's SMOOTH pitch at a loop: the samples it weighs past the loop's end are the
+    // loop's first, so a tone that loops seamlessly stays one.
+    {
+        engine_init(&e);
+        engine_set_reader(&e, READER_FIXED, 29760, 16);
+        engine_set_machine(&e, MACHINE_IN_OFF, 0, 1, 0, 0, 0, 1);
+        struct sample *s = sine_rate(2976, 29760, 2000);
+        struct pad_params p = params(2000);
+        p.loop_on = 1, p.loop = 1000, p.gate = 1, p.semi = -5;
+        engine_note_on(&e, 0, 127, s, &p);
+        free(render_long(4096));
+        float *o = render_long(N);
+        double f = 2976 * pow(2.0, -5 / 12.0), keep[2] = {f, 29760 - f};
+        CHECK(voices() == 1 && worst_spur(o, N, level_at(o, N, f), keep, 2) < -80); // (-66 with the last sample held instead)
         free(o);
         engine_init(&e);
         sample_free(s);

@@ -532,35 +532,42 @@ static const struct {
      "sequence, Timing Correct and swing the MPC 600 S starts with at power-on.\f"
      "Track Mute: NEXT NOTE (to start): a mute lets the sound end, an unmute waits for the "
      "track's next note. AT ONCE: a mute or unmute is heard at once.\f"
-     "Page 3, Sound Reader. Reader: how every sound is played, for notes from now on. NATIVE (to start): held "
-     "on the engine's own clock in MPC60 pitch steps; a sound whose rate is not the engine's "
-     "gets tones that are not in it. VARIABLE: as a DAC clocked at the sound's rate times the "
-     "pitch plays it, every sample once: pitched up it never aliases, pitched down the DAC's "
-     "images come into hearing. FIXED: every sound as one machine would play it, with "
-     "nothing else to do: the sounds themselves are never changed, the machine is worked out as "
-     "they play, so it can be changed at any time, while notes sound. Machine picks one whole: "
-     "EARLY 8-BIT (the first samplers and sampled drum machines), SP 12-BIT (the 12-bit drum "
-     "sampler: a low clock, no output filter), MPC 12-BIT (the first MPC), LATE 16-BIT. It "
-     "sets the eight fields under it, which can be set by hand too (it then reads CUSTOM). "
-     "Clock (8.0 to 48.0 kHz): its one sampling rate. Bits: its word length, 8 to 16 even "
-     "steps, or 8 COMP: 8 bits on a curve, fine steps for quiet sound and coarse for loud, "
-     "as the 8-bit machines' converters. Emphasis (the MPC's): treble is raised ahead of the "
-     "converter and cut again as each voice plays, so the sound is unchanged and the "
-     "converter's noise and the tones of pitch stepping come out duller. In Filter: what is ahead of its converter. ANALOG: "
-     "eight poles, ringing a little, not closed at half the clock. CLEAN: steep, nothing left "
-     "over. OFF: none. In Noise: the hiss of its input, in dB below full scale, added before the "
-     "converter rounds: it is part of each sound, and it is what turns the grit of quiet "
-     "sound and tails into hiss. Out Filter: the low-pass after its DAC; OFF leaves the "
-     "hold's images in, the bright ring of the unfiltered machines. Out Noise: the hiss of "
-     "its outputs, in dB below full scale: on the mix whatever plays and however hard, and "
-     "when nothing plays; with the Out Filter in, a duller hiss. Off its own pitch a sound "
-     "is read as Pitch says. STEPPED (the 8-bit and SP presets): the nearest stored sample, "
-     "dropped or repeated, which adds tones of its own, the more the lower the clock. SMOOTH "
-     "(the MPC and 16-bit presets): six samples weighed as the MPC60's sound chip weighs them "
-     "(the table in its ROMs): no such tones. Resample records the machine's sound and plays the take through the machine "
-     "again, a generation worse each time, as there. While FIXED is set the machine has the "
-     "rate and bits of every take: the recording pages show MACHINE for them, and takes are "
-     "kept whole (44.1 kHz, 16 bits). "
+     "Page 3, Sound Reader.\n"
+     "Reader: how every sound is played, for notes from now on.\n"
+     "NATIVE (to start): held on the engine's own clock in MPC60 pitch steps; a sound whose "
+     "rate is not the engine's gets tones that are not in it.\n"
+     "VARIABLE: as a DAC clocked at the sound's rate times the pitch plays it, every sample "
+     "once: pitched up it never aliases, pitched down the DAC's images come into hearing.\n"
+     "FIXED: every sound as one machine would play it, with nothing else to do: the sounds "
+     "themselves are never changed, the machine is worked out as they play, so it can be "
+     "changed at any time, while notes sound.\f"
+     "Machine picks one whole: EARLY 8-BIT (the first samplers and sampled drum machines), "
+     "SP 12-BIT (the 12-bit drum sampler: a low clock, no output filter), MPC 12-BIT (the "
+     "first MPC), LATE 16-BIT. It sets the eight fields under it, which can be set by hand "
+     "too (it then reads CUSTOM).\n"
+     "Clock (8.0 to 48.0 kHz): its one sampling rate.\n"
+     "Bits: its word length, 8 to 16 even steps, or 8 COMP: 8 bits on a curve, fine steps "
+     "for quiet sound and coarse for loud, as the 8-bit machines' converters.\n"
+     "Pitch: how a sound off its own pitch is read. STEPPED (the 8-bit and SP presets): the "
+     "nearest stored sample, dropped or repeated, which adds tones of its own, the more the "
+     "lower the clock. SMOOTH (the MPC and 16-bit presets): six samples weighed as the "
+     "MPC60's sound chip weighs them (the table in its ROMs): no such tones.\n"
+     "Emphasis (the MPC's): treble is raised ahead of the converter and cut again as each "
+     "voice plays, so the sound is unchanged and the converter's noise and the tones of "
+     "pitch stepping come out duller.\f"
+     "In Filter: what is ahead of its converter. ANALOG: eight poles, ringing a little, not "
+     "closed at half the clock. CLEAN: steep, nothing left over. OFF: none.\n"
+     "In Noise: the hiss of its input, in dB below full scale, added before the converter "
+     "rounds: it is part of each sound, and it is what turns the grit of quiet sound and "
+     "tails into hiss.\n"
+     "Out Filter: the low-pass after its DAC; OFF leaves the hold's images in, the bright "
+     "ring of the unfiltered machines.\n"
+     "Out Noise: the hiss of its outputs, in dB below full scale: on the mix whatever plays "
+     "and however hard, and when nothing plays; with the Out Filter in, a duller hiss.\n"
+     "Resample records the machine's sound and plays the take through the machine again, a "
+     "generation worse each time, as there. While FIXED is set the machine has the rate and "
+     "bits of every take: the recording pages show MACHINE for them, and takes are kept "
+     "whole (44.1 kHz, 16 bits).\n"
      "Clocked notes come out a third of a millisecond late. The metronome is not changed.\f"
      "Page 4, Recording.\n"
      "Loop Conv (Live Loop Conversion): IMMEDIATE converts a Live Looper take while its pass "
@@ -667,10 +674,12 @@ static int key_line(const char *p) {
 // keys. A section with a page too long for the normal size is all in the half-size font, and
 // only a page still too long then goes on over more pages, between topics.
 static int layout_as(const char *text, struct help_page *pages, int small, int *overflow);
+static int layout_cut; // tests: text was left out (a page's text over the 60 lines, or pages over MAX_PAGES)
 
 static int layout(const char *text, struct help_page *pages) {
     int over = 0, np = layout_as(text, pages, 0, &over);
     if (!over) return np;
+    layout_cut = 0;
     np = layout_as(text, pages, 1, &over);
     // In the small font pages have room: one that fits under the one before joins it.
     int out = 0;
@@ -699,8 +708,8 @@ static int layout_as(const char *text, struct help_page *pages, int small, int *
             // The chunk's paragraphs, each wrapped, a blank line between them.
             char lines[64][SMALL_COLS + 1];
             int starts[32], npar = 0, n = 0;
-            const char *prev = 0, *prev_end = 0;
-            for (const char *p = chunk; p < end && n < 60;) {
+            const char *prev = 0, *prev_end = 0, *p = chunk;
+            for (; p < end && n < 60;) {
                 const char *e = memchr(p, '\n', (size_t)(end - p));
                 if (!e) e = end;
                 int heading = prev && prev_end > prev && prev_end[-1] == ':';
@@ -710,6 +719,7 @@ static int layout_as(const char *text, struct help_page *pages, int small, int *
                 n += wrap_par(p, (int)(e - p), cols, lines + n, 60 - n);
                 p = e + (e < end);
             }
+            if (p < end || n >= 60) layout_cut = 1;
             if (n > rows && !small) *overflow = 1;
             // Fill pages, breaking only between paragraphs (a paragraph too long breaks anywhere).
             int at = 0;
@@ -727,9 +737,11 @@ static int layout_as(const char *text, struct help_page *pages, int small, int *
                     if (pg->n || lines[at + k][0]) snprintf(pg->line[pg->n++], SMALL_COLS + 1, "%s", lines[at + k]); // no blank first line
                 at += take;
             }
+            if (at < n) layout_cut = 1;
         }
         chunk = *end ? end + 1 : end;
     }
+    if (*chunk) layout_cut = 1;
     return np;
 }
 
@@ -798,6 +810,18 @@ int help_pages(struct os *s, int screen, int page, int *small) {
     int np = layout(HELP[sec].text, pages);
     if (small) *small = page >= 0 && page < np ? pages[page].small : 0;
     return np;
+}
+
+// Tests: how many sections lose text when laid out (none should).
+int help_cut(void) {
+    static struct help_page pages[MAX_PAGES];
+    int cut = 0;
+    for (int i = 0; i < (int)(sizeof HELP / sizeof HELP[0]); i++) {
+        layout_cut = 0;
+        layout(HELP[i].text, pages);
+        cut += layout_cut;
+    }
+    return cut;
 }
 
 // Tests: every page of a screen's help, as laid out, to stdout.

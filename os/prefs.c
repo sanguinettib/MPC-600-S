@@ -23,7 +23,7 @@ enum { PF_BUTTONS, PF_PADS, PF_THRESH, PF_SCREEN, PF_LAYOUT, PF_RES, PF_USBOUT, 
        PF_BACKLIGHT, PF_LITPADS, PF_OUTNOISE, PF_PADBRIGHT, PF_EMPH, PF_PITCH, PF_FIELDS };
 static const char *const READERS[READER_MODES] = {"NATIVE", "VARIABLE", "FIXED"};
 static const char *const INFILT[MACHINE_INS] = {"CLEAN", "ANALOG", "OFF"};
-// The FIXED machine in one choice: each sets Clock, Bits and the three under them, which can
+// The FIXED machine in one choice: each sets the eight fields under it, which can
 // still be set by hand (then it reads CUSTOM). Each is the kind of machine its name says, with
 // figures typical of it; none is a measurement of one.
 static const struct machine_preset {
@@ -316,8 +316,8 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
         static const char *const ABOUT[READER_MODES][4] = {
             {"NATIVE: every sound held", "on the engine's 44.1 kHz", "clock, in MPC60 pitch", "steps. As before."},
             {"VARIABLE: a DAC clocked at", "each sound's rate times", "its pitch: no aliasing up,", "the DAC's images down."},
-            {"", "", "", ""}};
-        for (int i = 0; i < 4; i++) lcd_text(u, 0, (s->reader == READER_FIXED ? 14 : 6) + i, ABOUT[s->reader][i]);
+            {"", "", "", ""}}; // (FIXED: the machine's fields are there)
+        for (int i = 0; i < 4 && s->reader != READER_FIXED; i++) lcd_text(u, 0, 6 + i, ABOUT[s->reader][i]);
     } else if (page == 3) {
         if (s->reader != READER_FIXED) {
             lcd_rule(u, 6, "Recording Starts With");

@@ -628,7 +628,8 @@ static void as_build(struct os *s, struct ui *u) {
         const struct sample *t = s->as_take[i];
         for (long k = 0; t && k < (long)t->frames * t->channels; k++) all = fabsf(t->data[k]) > all ? fabsf(t->data[k]) : all;
     }
-    float top = (float)((1 << (r->bits - 1)) - 1) / (float)(1 << (r->bits - 1));
+    int bits = s->reader == READER_FIXED ? 24 : r->bits; // FIXED: kept whole, the machine has the bits
+    float top = (float)((1 << (bits - 1)) - 1) / (float)(1 << (bits - 1));
     int order[OS_PADS], no = 0; // the samples by note, those left out after
     for (int pass = 0; pass < 2; pass++)
         for (int note = pass ? -2 : 0; note <= (pass ? -2 : 127); note++)
@@ -652,7 +653,7 @@ static void as_build(struct os *s, struct ui *u) {
             float peak = 0;
             for (long i = 0; i < (long)t->frames * t->channels; i++) peak = fabsf(t->data[i]) > peak ? fabsf(t->data[i]) : peak;
             float gain = s->as_norm == NORM_ALL && all > 0 ? top / all : s->as_norm == NORM_EACH && peak > 0 ? top / peak : 1.0f;
-            as_quantize(t, gain, s->reader == READER_FIXED ? 24 : r->bits); // FIXED: kept whole, the machine has the bits
+            as_quantize(t, gain, bits);
             char name[24], nn[8];
             if (root >= 0) multi_note_name(root, nn, sizeof nn);
             else snprintf(nn, sizeof nn, "%02d", k + 1);
@@ -838,7 +839,7 @@ static void autosampler_frame(struct os *s, struct ui *u, const struct input *in
         s->cursor_record = os_cursor_step(s, in, s->cursor_record, AF_FIELDS);
         int d = os_wheel_value(s, in) + input_down(in, IN_PLUS) - input_down(in, IN_MINUS);
         if (d) as_change(s, s->cursor_record % AF_FIELDS, d);
-        if (in->fader_moved && s->cursor_record == AF_RATE) s->rec_set[6].rate = CLASSIC[in->fader * NCLASSIC / 128];
+        if (in->fader_moved && s->cursor_record == AF_RATE && !machine_has(s, &s->rec_set[6], F_RATE)) s->rec_set[6].rate = CLASSIC[in->fader * NCLASSIC / 128];
     } else if (s->as_state == AS_ARMED || s->as_state == AS_REC) {
         int why = -1;
         if (input_down(in, IN_B1)) why = AS_END; // <End>: the take under way let go, then asked
@@ -1298,7 +1299,7 @@ static void looper_frame(struct os *s, struct ui *u, const struct input *in) {
         int kind = list[s->cursor_record];
         int d = os_wheel_value(s, in) + input_down(in, IN_PLUS) - input_down(in, IN_MINUS);
         if (d && s->lp_state == LP_IDLE) change(s, set, kind, d);
-        if (in->fader_moved && kind == F_RATE) set->rate = CLASSIC[in->fader * NCLASSIC / 128];
+        if (in->fader_moved && kind == F_RATE && !machine_has(s, set, kind)) set->rate = CLASSIC[in->fader * NCLASSIC / 128];
     } else if (input_down(in, IN_B3)) {
         looper_abort(s);
     }
@@ -1577,7 +1578,7 @@ void record_frame(struct os *s, struct ui *u, const struct input *in) {
         int kind = list[s->cursor_record];
         int d = os_wheel_value(s, in) + input_down(in, IN_PLUS) - input_down(in, IN_MINUS);
         if (d) change(s, set, kind, d);
-        if (in->fader_moved && kind == F_RATE) // the slider jumps between the classic rates
+        if (in->fader_moved && kind == F_RATE && !machine_has(s, set, kind)) // the slider jumps between the classic rates
             set->rate = CLASSIC[in->fader * NCLASSIC / 128];
     }
     state = atomic_load(&r->state);
@@ -1615,7 +1616,7 @@ void record_frame(struct os *s, struct ui *u, const struct input *in) {
     if (waiting) {
         const struct sample *t = s->rec_result;
         long tenths = (long)t->frames * 10 / t->rate;
-        if (s->record_page == 3) // a stem: full resolution, no bit depth of its own
+        if (s->record_page == 3 || machine_has(s, set, F_BITS)) // a stem: full resolution, no bit depth of its own (nor a take's, Reader FIXED)
             snprintf(line, sizeof line, "%ld.%lds %d.%02dk", tenths / 10, tenths % 10, t->rate / 1000, t->rate % 1000 / 10);
         else
             snprintf(line, sizeof line, "%ld.%lds %d.%02dk %dbit", tenths / 10, tenths % 10, t->rate / 1000,
