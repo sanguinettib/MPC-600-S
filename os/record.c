@@ -125,10 +125,20 @@ int record_classic(int *out) {
     return NCLASSIC;
 }
 
-// SAMPLE REC: opens Sample New Sound, then flips between it and Audiotrack Record.
+// A take is being recorded (or waited for): the page it is on stays the recording page until it
+// ends, since the take is made with that page's settings. Opening a recording page then only
+// shows it. 1 when so.
+static int stays_on_take(struct os *s) {
+    int state = atomic_load(&s->rec.state);
+    if (state != REC_ARMED && state != REC_RECORDING) return 0;
+    if (s->screen != OS_RECORD) s->record_return = s->screen, s->screen = OS_RECORD;
+    return 1;
+}
+
 // SAMPLE REC: Sample New Sound, then each press the next of Audiotrack Record, Convert Sample
 // and Stems, and round again.
 void record_open(struct os *s) {
+    if (stays_on_take(s)) return;
     if (s->screen == OS_RECORD) {
         s->record_page = s->record_page >= 3 ? 0 : s->record_page + 1;
     } else {
@@ -141,6 +151,7 @@ void record_open(struct os *s) {
 
 // Shift + Pad 11: Resample; pressed again, the first field.
 void record_open_resample(struct os *s) {
+    if (stays_on_take(s)) return;
     if (s->screen != OS_RECORD) s->record_return = s->screen;
     s->screen = OS_RECORD;
     s->record_page = 4;
@@ -149,6 +160,7 @@ void record_open_resample(struct os *s) {
 
 // Shift + SAMPLE REC: Convert Sample, then flips between it and Stems.
 void record_open_convert(struct os *s) {
+    if (stays_on_take(s)) return;
     if (s->screen == OS_RECORD && (s->record_page == 2 || s->record_page == 3)) {
         s->record_page = s->record_page == 2 ? 3 : 2;
     } else {
@@ -506,6 +518,7 @@ static const struct {
 };
 
 void record_open_autosampler(struct os *s) {
+    if (stays_on_take(s)) return;
     if (s->screen != OS_RECORD) s->record_return = s->screen;
     s->screen = OS_RECORD;
     s->record_page = 6;

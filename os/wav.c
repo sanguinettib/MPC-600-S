@@ -18,7 +18,7 @@ static float read_value(const unsigned char *p, int bits, int is_float) {
     if (is_float) {
         float f;
         memcpy(&f, p, sizeof f);
-        return f == f ? f : 0.0f;
+        return isfinite(f) ? f : 0.0f; // (not a number, or infinite: silence)
     }
     switch (bits) {
     case 8:

@@ -425,6 +425,8 @@ static struct voice *start_voice(struct engine *e, const struct event *ev, int o
 // A MULTI instrument's note: the zone its note and velocity fall in gives the sample, its trim
 // and loop and tuning (from the zone's root note); key tracking moves pan, filter, level and
 // envelope times with the note. 0 when no zone answers: the note is silent.
+static void keymap_params(const struct keymap *km, const struct km_zone *z, int note, struct pad_params *p);
+
 static int keymap_note(const struct engine *e, const struct event *ev, struct event *out) {
     const struct keymap *km = &e->km[e->km_of[ev->pad] - 1];
     int note = 60 + ev->key, vel = ev->vel < 1 ? 1 : ev->vel > 127 ? 127 : ev->vel;
@@ -433,9 +435,15 @@ static int keymap_note(const struct engine *e, const struct event *ev, struct ev
         if (km->z[i].s && note >= km->z[i].lo && note <= km->z[i].hi && vel >= km->z[i].vlo && vel <= km->z[i].vhi) z = &km->z[i];
     if (!z) return 0;
     *out = *ev;
-    struct pad_params *p = &out->p;
     out->s = z->s;
     out->s2 = 0;
+    keymap_params(km, z, note, &out->p);
+    return 1;
+}
+
+// The pad's settings made a zone's, for a note: its region, tuning, pan and level, and the key
+// tracking.
+static void keymap_params(const struct keymap *km, const struct km_zone *z, int note, struct pad_params *p) {
     p->layers = 1;
     p->start = z->start, p->end = z->end, p->loop = z->loop, p->loop_on = z->loop_on;
     p->semi += 60 - z->root + z->semi;
@@ -453,7 +461,6 @@ static int keymap_note(const struct engine *e, const struct event *ev, struct ev
         p->decay_ms = (int32_t)lround(p->decay_ms * f), p->release_ms = (int32_t)lround(p->release_ms * f);
         p->flt_decay_ms = (int32_t)lround(p->flt_decay_ms * f), p->flt_release_ms = (int32_t)lround(p->flt_release_ms * f);
     }
-    return 1;
 }
 
 // A pad, and the pad set as its Also Play, together. Only one step, so two pads that name
@@ -528,8 +535,22 @@ static void process_events(struct engine *e) {
             for (int i = 0; i < ENGINE_VOICES; i++) {
                 struct voice *v = &e->voice[i];
                 if (v->stage != V_FREE && v->pad == ev->pad) {
-                    if (v->layer) layer2_params(&ev->p, &v->p);
-                    else v->p = ev->p;
+                    if (v->layer) {
+                        layer2_params(&ev->p, &v->p);
+                    } else if (ev->pad >= ENGINE_S600 && ev->pad < ENGINE_SLOTS && e->km_of[ev->pad] && ev->p.synth) {
+                        // A MULTI note: the new settings as its zone has them (its own region, root
+                        // and key tracking), not the pad's bare ones. Its zone gone: left as it is.
+                        const struct keymap *km = &e->km[e->km_of[ev->pad] - 1];
+                        int note = 60 + v->key;
+                        for (int z = 0; z < km->n; z++)
+                            if (km->z[z].s == v->s && note >= km->z[z].lo && note <= km->z[z].hi) {
+                                v->p = ev->p;
+                                keymap_params(km, &km->z[z], note, &v->p);
+                                break;
+                            }
+                    } else {
+                        v->p = ev->p;
+                    }
                 }
             }
             if (ev->pad >= 0 && ev->pad < ENGINE_SLOTS) e->pad[ev->pad].p = ev->p;

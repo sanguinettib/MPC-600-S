@@ -261,6 +261,9 @@ static float *ts_intell(const float *in, int ch, long frames, double alpha, int 
 int ts_auto_cycle(const struct sample *x, long start, long end) {
     if (!x) return 1000;
     int rate = x->rate, ch = x->channels;
+    if (start < 0) start = 0; // (a zone kept from a longer sound: inside this one)
+    if (end > x->frames) end = x->frames;
+    if (end < start) end = start;
     long n = end - start < rate ? end - start : rate;
     int lo = rate / 1000, hi = rate / 40; // 1 kHz down to 40 Hz
     if (n < hi * 2) return rate / 40;
@@ -440,8 +443,8 @@ static void to_pad(struct os *s, struct ui *u) {
     int slot = s->selected;
     struct os_pad *pad = &s->pads[slot];
     struct sample *old = pad->s, *n = s->warp_result;
-    if (!n || !old) {
-        os_toast(s, u, n ? "Pad is empty" : "Still warping");
+    if (!n || !old || s->warp_job || s->warp_dirty) { // (a setting just changed: its result, not the one before)
+        os_toast(s, u, n && !old ? "Pad is empty" : "Still warping");
         return;
     }
     int kept = 0;
@@ -461,6 +464,7 @@ static void to_pad(struct os *s, struct ui *u) {
     os_pad_push(s, slot);
     s->warp_result = 0; // the pad has it now: one warped sound at a time
     s->warp_pad = slot, s->warp_pct = 100, s->warp_pitch = s->warp_fine = 0; // the new sound, as it is
+    s->ts_start = 0, s->ts_end = n->frames; // its zone: all of it (the old one may be past its end)
     os_toast(s, u, "Done");
 }
 

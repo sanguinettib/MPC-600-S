@@ -850,7 +850,7 @@ static int mpc_wav_trim(const char *path, int32_t *start, int32_t *end, int32_t 
     int ok = 0, channels = 0, bytes = 0;
     *frames = 0, *loop = -1;
     if (fread(h, 1, 12, f) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) return fclose(f), 0;
-    unsigned char sm[36 + 24 + 64];
+    unsigned char sm[36 + 24 + 64] = {0}; // (zeroed: a short chunk reads as no trim, not as what was on the stack)
     int have_smpl = 0;
     while (fread(c, 1, 8, f) == 8) {
         uint32_t l = c[4] | c[5] << 8 | c[6] << 16 | (uint32_t)c[7] << 24;

@@ -137,7 +137,7 @@ static void pad_message(struct input_dev *dev, struct input *in, int kind, int n
         dev->pad_eaten[p] = 1;
         return;
     }
-    if (dev && dev->pad_eaten[p] && kind != 0x90) return; // its pressure
+    if (dev && dev->pad_eaten[p] && kind != 0x90 && kind != 0x80) return; // its pressure (not its release, 0x80: that is below)
     if (dev && dev->pad_eaten[p] && kind == 0x90 && value == 0) {
         dev->pad_eaten[p] = 0;
         return;

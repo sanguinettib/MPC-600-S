@@ -46,7 +46,7 @@ static const struct {
      "Loop on or off, and its points: K1 Loop St, K2 Loop End, K3 picks a Do.\n"
      "Find St and Find End search for where the loop joins most smoothly. X-Fade blends the "
      "join. Discard keeps Zone Start to Loop End.\f"
-     "Tips: hold SAMPLE and use B1/B2 to zoom on the join.\n"
+     "Tips: B1 and B2 zoom on the join.\n"
      "Shift+LOOP turns Reverse on and off for the pad."},
     {OS_S600, -1, "S600",
      "An S600 program plays each pad as a two-oscillator synth: its sound and Layer 2, through "

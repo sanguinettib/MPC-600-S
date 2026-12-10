@@ -7882,6 +7882,8 @@ static void test_bank_jump(void) {
     CHECK(!input_down(&in, IN_PAD_BANK) && dev.ghosts == 0); // no step after the jump
     input_begin(&in, &dev), input_push(&dev, &in, pad2_on);
     CHECK(in.pad_hit[1] == 100 && !in.bank_jump); // PAD BANK let go: a pad again
+    input_begin(&in, &dev), input_push(&dev, &in, pad2_off);
+    CHECK(in.pad_release[1] && !dev.pad_down[1]); // and its release is a release (it was swallowed from then on)
     // The OS: to the bank
     seq_fresh();
     struct input f = blank();

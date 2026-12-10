@@ -583,7 +583,7 @@ static void change(struct os *s, int id, int d, int fine) {
         break;
     case F_CVOL: sq->click_volume = clampi(sq->click_volume + d, 0, 100); break;
     case F_RATE: sq->click_rate = clampi(sq->click_rate + d, 0, CLICK_RATES - 1); break;
-    case F_REP_RATE: sq->rep_rate = clampi(sq->rep_rate + d, 0, REP_RATES - 1); break;
+    case F_REP_RATE: sq->rep_rate = clampi(sq->rep_rate + d, 0, REP_RATES - 1), sq->rep_alt = -1; break; // (the rate set: not an alternate one still latched)
     case F_REP_KEYS: s->rep_toggle = d > 0; if (!s->rep_toggle) sq->rep_alt = -1; break;
     case F_REP_TYPE: sq->arp = d > 0, s->cursor_repeat = 0; break;
     case F_ARP_PAT: case F_ARP_CAT: { // a pattern comes with its own rate and gate, changed after if wanted
@@ -935,6 +935,7 @@ static int rename_start(struct os *s, struct ui *u) {
     }
     snprintf(s->rename_buf, sizeof s->rename_buf, "%-16.16s", name);
     s->rename_pos = 0;
+    s->rename_seq = sq->current, s->rename_track = sq->track;
     return 1;
 }
 
@@ -943,13 +944,13 @@ void seq_rename_song(struct os *s) {
     char d[SEQ_NAME];
     if (g->name[0]) snprintf(d, sizeof d, "%s", g->name);
     else snprintf(d, sizeof d, "Song%02d", s->song_sel + 1);
-    s->rename_what = RENAME_SONG;
+    s->rename_what = RENAME_SONG, s->rename_song = s->song_sel;
     snprintf(s->rename_buf, sizeof s->rename_buf, "%-16.16s", d);
     s->rename_pos = 0;
 }
 
 void seq_rename_sound(struct os *s) {
-    s->rename_what = RENAME_SOUND;
+    s->rename_what = RENAME_SOUND, s->rename_pad = s->selected;
     snprintf(s->rename_buf, sizeof s->rename_buf, "%-16.16s", s->pads[s->selected].name);
     s->rename_pos = 0;
 }
@@ -963,14 +964,14 @@ static void rename_finish(struct os *s, struct ui *u) {
         os_toast(s, u, "Name it first");
         return;
     }
-    struct seq_sequence *q = &sq->sequence[sq->current];
-    struct seq_track *k = &q->track[sq->track];
+    struct seq_sequence *q = &sq->sequence[s->rename_seq]; // (the one the name was opened on)
+    struct seq_track *k = &q->track[s->rename_track];
     if (s->rename_what == RENAME_SEQ) snprintf(q->name, sizeof q->name, "%s", name);
     else if (s->rename_what == RENAME_TRACK) snprintf(k->name, sizeof k->name, "%s", name);
     else if (s->rename_what == RENAME_PROGRAM) snprintf(s->programs[k->kit].name, sizeof s->programs[k->kit].name, "%s", name);
-    else if (s->rename_what == RENAME_SONG) snprintf(sq->song[s->song_sel].name, sizeof sq->song[0].name, "%s", name);
+    else if (s->rename_what == RENAME_SONG) snprintf(sq->song[s->rename_song].name, sizeof sq->song[0].name, "%s", name);
     else if (s->rename_what == RENAME_SOUND) { // every pad playing this sound, in every program
-        const struct os_pad *sel = &s->pads[s->selected];
+        const struct os_pad *sel = &s->pads[s->rename_pad];
         const struct sample *x = sel->s;
         char old[sizeof sel->name];
         snprintf(old, sizeof old, "%s", sel->name);
@@ -2163,7 +2164,7 @@ void seq_repeat_frame(struct os *s, struct ui *u, const struct input *in) {
         s->cursor_repeat = 1;
     }
     edit_fields(s, in, fields, nf, &s->cursor_repeat);
-    if (in->fader_moved) sq->rep_rate = in->fader * REP_RATES / 128; // the slider runs through them too
+    if (in->fader_moved) sq->rep_rate = in->fader * REP_RATES / 128, sq->rep_alt = -1; // the slider runs through them too
     // K1 the rate; on the arpeggiator K2 the category and K3 the pattern.
     int k1 = knob_detents(s, in, 0), k2 = knob_detents(s, in, 1), k3 = knob_detents(s, in, 2);
     if (k1) change(s, F_REP_RATE, k1, 0), sq->rep_alt = -1, s->cursor_repeat = 1;

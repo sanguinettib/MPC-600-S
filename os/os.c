@@ -2434,9 +2434,11 @@ static int meter_mask(float peak) {
     return mask;
 }
 
-// The pads' bank is a bank of tracks (the mixer, Track Mute by track or sequence), not of sounds.
+// The pads' bank is a bank of tracks (the mixer and its Sends and Inserts pages, the outputs by
+// track, Track Mute by track or sequence), not of sounds: 99 tracks, so banks A to G.
 static int bank_of_tracks(const struct os *s) {
-    return s->screen == OS_MIXER || (s->screen == OS_MUTE && s->mute_type != MUTE_PAD && s->mute_type != MUTE_PAD_SOLO);
+    return s->screen == OS_MIXER || s->screen == OS_SENDS || s->screen == OS_INSERT || (s->screen == OS_OUTS && s->outs_by_track) ||
+           (s->screen == OS_MUTE && s->mute_type != MUTE_PAD && s->mute_type != MUTE_PAD_SOLO);
 }
 
 // Lit Pads WITH SOUND: the pads of the bank shown that have a sound. Every pad counts where a
@@ -2448,7 +2450,7 @@ static unsigned pads_with_sound(struct os *s) {
     // As the pad handler has it: pads pick tracks on the mixer's pages, Track Mute by track and
     // the outputs by track; a MIDI track's pads play notes elsewhere, except on the pages that
     // play the program's sounds whatever the track; an S600 program's pads are notes of one sound.
-    int tracks = bank_of_tracks(s) || s->screen == OS_SENDS || s->screen == OS_INSERT || (s->screen == OS_OUTS && s->outs_by_track);
+    int tracks = bank_of_tracks(s);
     int midi = type == TRACK_MIDI && s->screen != OS_SAMPLE && s->screen != OS_LOOP && s->screen != OS_S600;
     // On Song and Copy Sequence a pad is a sequence, on Pattern Edit a note or a step.
     int other = s->screen == OS_SONG || s->screen == OS_SEQCOPY || s->screen == OS_ARPEDIT;
@@ -3076,6 +3078,7 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
     if (s->eq_seq != s->seq.current) os_eq_push_all(s), os_sends_push(s); // another sequence: its tracks' EQs and sends
     if (s->screen != OS_SAMPLE) s->s600_trim = 0; // the S600's Trim lasts while it shows
     if (s->screen != OS_MAIN) s->seq_ask = SEQ_ASK_NONE; // a question on the main page goes with it
+    if (s->screen != OS_SAMPLE) s->erase_ask = 0;         // and the Sample page's, with it (left up, it took every later tap of ERASE)
     if (s->screen != OS_WARP && (s->warp_job || s->warp_result)) warp_close(s); // one warped sound, only while warping
     s->frame_ms = now_ms(u);
     if (in->knob_moved[0] || in->knob_moved[1] || in->knob_moved[2] || in->fader_moved) s->ctl_ms = s->frame_ms;
@@ -3276,8 +3279,7 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
             s->bank = (s->bank + (in->shift ? banks - 1 : 1)) % banks;
         }
         if (in->bank_jump) { // PAD BANK held, pad 1-8: straight to bank A-H (the mixer's last is G)
-            int tracks = s->screen == OS_MIXER || (s->screen == OS_MUTE && s->mute_type != MUTE_PAD && s->mute_type != MUTE_PAD_SOLO);
-            int banks = tracks ? (SEQ_TRACKS + 15) / 16 : OS_BANKS;
+            int banks = bank_of_tracks(s) ? (SEQ_TRACKS + 15) / 16 : OS_BANKS;
             s->bank = in->bank_jump - 1 < banks ? in->bank_jump - 1 : banks - 1;
         }
     }

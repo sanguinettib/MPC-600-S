@@ -1109,7 +1109,8 @@ int disk_xl_mid_save(struct os *s, int which, const char *path, int *dropped) {
             if ((int)x->tick >= len) continue;
             ev[n++] = (struct mev){x->tick, 2, {0x90, (unsigned char)(note & 127), (unsigned char)clampi(x->vel, 1, 127)}};
             uint32_t off = x->tick + (x->dur ? x->dur : 1);
-            if ((int)off < len) ev[n++] = (struct mev){off, 0, {0x90, (unsigned char)(note & 127), 0}};
+            if ((int)off > len) off = (uint32_t)len; // a note that reaches the end: let go there (it was left with no note-off)
+            ev[n++] = (struct mev){off, 0, {0x90, (unsigned char)(note & 127), 0}};
         }
         if (ev) qsort(ev, (size_t)n, sizeof *ev, by_mev);
         uint32_t at = 0;

@@ -371,6 +371,7 @@ struct os {
     int seq_ask, ask_bars;
     // Renaming from the main page (Shift + B2): what (RENAME_*), the name so far, the letter being set.
     int rename_what, rename_pos;
+    int rename_seq, rename_track, rename_song, rename_pad; // what is being named, as it was when the name was opened (the sequence may move on, another pad be tapped)
     char rename_buf[17];
     int rep_toggle;    // Note Repeat's B keys: 0 HOLD (the rate while held), 1 TOGGLE (on until pressed again)
     // Zone Assign (CHOP): a sound divided into zones, each put on a pad of its own.

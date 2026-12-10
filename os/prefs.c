@@ -405,7 +405,9 @@ void prefs_load_line(struct os *s, const char *line) {
     if (got >= 20) s->knob_mode = clampi(v[19], 0, KNOB_MODES - 1);
     if (got >= 10) s->inst_gain = clampi(v[8], 0, 30), s->inst_bright = clampi(v[9], 0, 100);
     if (got >= 11) s->pad_threshold = clampi(v[10], 1, 60);
-    if (got >= 11 && v[10] == 12) s->pad_threshold = 30; // the old default: now 30, against stray presses
+    // The old default, 12, in a file from before 2.0 (which had 22 fields; 2.0 wrote 26): now 30,
+    // against stray presses. In a later file a 12 was chosen, and stays.
+    if (got >= 11 && got < 26 && v[10] == 12) s->pad_threshold = 30;
     if (got >= 12) s->loop_conv = clampi(v[11], 0, LOOP_CONVS - 1);
     if (got >= 18) { // the Start recording values: onto every recording page
         int list[96], n = record_rates(list), ok = 0;

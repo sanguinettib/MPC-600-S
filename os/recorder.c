@@ -184,7 +184,7 @@ struct sample *recorder_take(struct recorder *r, const struct rec_format *f) {
     long n = f->length > 0 && f->length < total - skip ? f->length : total - skip;
     int stereo = f->mode == REC_STEREO, ch = stereo ? 2 : 1;
     // The take as one or two plain signals at 44.1 kHz, then its memory goes.
-    float *x[2] = {malloc((size_t)(n > 0 ? n : 1) * sizeof(float)), stereo ? malloc((size_t)(n > 0 ? n : 1) * sizeof(float)) : 0};
+    float *x[2] = {calloc((size_t)(n > 0 ? n : 1), sizeof(float)), stereo ? calloc((size_t)(n > 0 ? n : 1), sizeof(float)) : 0}; // (no frames: one of silence)
     if (!x[0] || (stereo && !x[1])) {
         free(x[0]);
         free(x[1]);
