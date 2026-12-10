@@ -253,6 +253,7 @@ static struct {
     float ring[USB_RING * 2];
     atomic_uint written; // frames written, all told
     double read;         // where the audio thread reads, in frames all told
+    int waiting;         // audio thread: starved, and silent until the ring is back at the fill
     double ratio;        // how far it moves for each output frame
 } usb = {.fd = -1, .ratio = 1.0};
 
@@ -378,14 +379,21 @@ static void usb_close(void) {
 static void usb_take(float *in, int frames) {
     unsigned w = atomic_load_explicit(&usb.written, memory_order_acquire);
     double fill = (double)w - usb.read;
-    if (fill < frames + RD_TAPS || fill > USB_RING - frames * 2) { // starved or overrun: start again at the fill
+    // Starved: silence until the ring is back at the fill, from where the reading stopped. (It
+    // used to go back by the fill each period: with the computer gone quiet, the last 23 ms
+    // played round and round, and a gap was counted, and logged to the card, 40 times a second.)
+    // Overrun: on again at the fill behind the writer.
+    int over = fill > USB_RING - frames * 2;
+    if (fill < frames + RD_TAPS || over || (usb.waiting && fill < USB_FILL)) {
         memset(in, 0, (size_t)frames * 2 * sizeof *in);
-        if (atomic_load_explicit(&usb.live, memory_order_relaxed) && w > 0) atomic_fetch_add(&usb_in_gaps, 1u);
-        if (fill > USB_RING - frames * 2 || (double)w > USB_FILL) usb.read = (double)w - USB_FILL;
+        if (!usb.waiting && atomic_load_explicit(&usb.live, memory_order_relaxed) && w > 0) atomic_fetch_add(&usb_in_gaps, 1u); // once a gap
+        usb.waiting = 1;
+        if (over) usb.read = (double)w - USB_FILL;
         if (usb.read < 0) usb.read = 0;
         usb.ratio = 1.0;
         return;
     }
+    usb.waiting = 0;
     double err = (fill - USB_FILL) / USB_FILL; // above: read faster
     double want = 1.0 + (err > 1 ? 1 : err < -1 ? -1 : err) * 0.0005;
     usb.ratio += (want - usb.ratio) * 0.01; // a slow glide: no audible wobble

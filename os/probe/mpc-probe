@@ -3,6 +3,7 @@
 # Plays no audio and changes no mixer or system setting. Device serials are filtered out.
 # It records every mixer control twice, with the stock app stopped and running, so
 # the difference shows what the stock app sets up to make sound.
+[ $# -eq 0 ] || exit 0 # the start script's --codec-volume calls: nothing to do (the probe ran three times, the last report kept)
 OUT="${MPC_APP_DIR:-.}/probe.txt"
 exec >"$OUT" 2>&1
 

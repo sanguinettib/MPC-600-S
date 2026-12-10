@@ -826,11 +826,11 @@ static void zone_op(struct os *s, const struct ui *u) {
     }
     if (!pad->s) return;
     const struct sample *o = pad->s;
-    if (s->do_op != DO_COPY && s->do_op != DO_EXTRACT) os_undo_save(s, DO_NAMES[s->do_op]); // Extract: when it lands
     int32_t a = pad->p.start, b = pad->p.end, frames = o->frames;
     if (a < 0) a = 0;
     if (b > frames) b = frames;
-    if (b <= a) return;
+    if (b <= a) return; // (no zone: nothing done, and no undo step spent on it)
+    if (s->do_op != DO_COPY && s->do_op != DO_EXTRACT) os_undo_save(s, DO_NAMES[s->do_op]); // Extract: when it lands
     int32_t len = b - a, at = 0;
     struct sample *n = 0;
     switch (s->do_op) {
@@ -2205,19 +2205,19 @@ static int32_t splice_find(const struct sample *sm, int32_t fixed, int32_t from,
 static void loop_op(struct os *s, const struct ui *u) {
     struct os_pad *pad = &s->pads[s->selected];
     if (!pad->s) return;
-    os_undo_save(s, LOOP_OP_NAMES[s->loop_op]);
-    const struct sample *o = pad->s;
-    struct pad_params *p = &pad->p;
-    int32_t len = p->end - p->loop, radius = len / 2;
-    if (radius < 64) radius = 64;
-    if (radius > o->rate / 10) radius = o->rate / 10; // within 100 ms of where it is now
-    if (s->loop_op == LOOP_DISCARD) { // the Trim page's Discard: keeps Zone Start to Loop End
+    if (s->loop_op == LOOP_DISCARD) { // the Trim page's Discard: keeps Zone Start to Loop End (and saves the undo step itself)
         int keep = s->do_op;
         s->do_op = DO_DISCARD;
         zone_op(s, u);
         s->do_op = keep;
         return;
     }
+    os_undo_save(s, LOOP_OP_NAMES[s->loop_op]);
+    const struct sample *o = pad->s;
+    struct pad_params *p = &pad->p;
+    int32_t len = p->end - p->loop, radius = len / 2;
+    if (radius < 64) radius = 64;
+    if (radius > o->rate / 10) radius = o->rate / 10; // within 100 ms of where it is now
     int w = len / 2 < LOOP_WINDOW ? len / 2 : LOOP_WINDOW;
     if (w < 8) w = 8;
     if (s->loop_op == LOOP_FIND_ST || s->loop_op == LOOP_FIND_END) {
@@ -3075,6 +3075,16 @@ static void held_note_log(struct os *s, const struct input *in) {
 int os_frame(struct ui *u, const struct input *in, void *state) {
     struct os *s = state;
     engine_reap(s->engine);
+    // Where each knob and the slider was before this frame, whatever page saw it move: a page
+    // that takes no notice of a control does not record it, and the next page that does would
+    // measure the turn from a position long gone (CATCH "crossed" the value, SCALE moved it by
+    // the whole distance). A position a page has set to unknown stays unknown.
+    for (int i = 0; i < 3; i++) {
+        if (s->knob_last[i] >= 0 && s->knob_at[i] > 0) s->knob_last[i] = s->knob_at[i] - 1;
+        if (in->knob_moved[i]) s->knob_at[i] = in->knob[i] + 1;
+    }
+    if (s->fader_last >= 0 && s->fader_at > 0) s->fader_last = s->fader_at - 1;
+    if (in->fader_moved) s->fader_at = in->fader + 1;
     if (s->eq_seq != s->seq.current) os_eq_push_all(s), os_sends_push(s); // another sequence: its tracks' EQs and sends
     if (s->screen != OS_SAMPLE) s->s600_trim = 0; // the S600's Trim lasts while it shows
     if (s->screen != OS_MAIN) s->seq_ask = SEQ_ASK_NONE; // a question on the main page goes with it
