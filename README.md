@@ -6,7 +6,7 @@ Sampler and sequencer OS for the **Akai MPC Sample**, based on the design of the
 
 ## This fork
 
-This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. The Download section further down points to the original releases, which do not include them: build this fork from source (see Building).
+This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. To try them without compiling, download **[MPC-600-S-OS-v2.1C-fork.1.zip](https://github.com/sanguinettib/MPC-600-S/releases/download/v2.1C-fork.1/MPC-600-S-OS-v2.1C-fork.1.zip)** ([release notes](https://github.com/sanguinettib/MPC-600-S/releases/tag/v2.1C-fork.1)) and install it as described under Install. The Download section further down is the original's: its manual, Quick Start and Stems models are in the [original releases](https://github.com/LA-2500/MPC-600-S/releases), and the OS there does not include these features.
 
 Tested only on an MPC Sample with stock firmware 1.3.
 
