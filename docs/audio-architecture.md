@@ -85,9 +85,13 @@ cut is one pole and one zero at the machine's clock (`MACHINE_DE_*`, within 0.2 
 analog one on the output; the boost is its exact inverse as six weights a machine period apart
 (`machine_pre`), folded into the input filter's weights, so it costs nothing per sample. MAME's
 L4003 has a digital filter of the same kind (from the MPC3000's import code), 1.3 dB shallower.
-Not modelled: the "special non-linear" 12-bit storage format (the converters are 16-bit linear; the
-curve of the stored word is not documented); clipping of the boosted signal; the pre-emphasis
-network's own values (assumed the inverse of the de-emphasis, not read from the schematic).
+The stored word is linear. The specifications speak of a "special non-linear format for reduced
+noise", but the 12-bit words on Akai's factory sound disks (SL101 to SL111, about 4.7 million of
+them) read as plain linear numbers: tuned percussion has its third harmonic 53 to 56 dB down at
+every level, and all but 61 of the 4096 codes occur. The format is 12-bit linear words of the
+boosted signal, which is what the preset stores. Not modelled: clipping of the boosted signal; the
+pre-emphasis network's own values (assumed the inverse of the de-emphasis, not read from the
+schematic).
 
 Out Noise (`machine_hiss` in engine.c) is the machine's output stage: white noise, each side its own,
 made ahead of the Out Filter and added to the mix at the end of `engine_render`, whatever plays. It
