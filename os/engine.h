@@ -205,6 +205,7 @@ struct engine {
         struct pad_params p;
     } pad[ENGINE_SLOTS];
     float last_key[ENGINE_SLOTS]; // audio thread: each slot's last note, for portamento
+    int lit[ENGINE_VOICES], nlit, heads[ENGINE_VOICES], nheads; // audio thread: the slots whose `playing` and `play_pos` the last block set
     unsigned char has_last[ENGINE_SLOTS];
     atomic_llong clock; // frames rendered before the current block: one clock for input and output
     struct engine_log log[ENGINE_LOG];

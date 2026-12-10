@@ -117,6 +117,7 @@ struct fx_inserts {
     atomic_int type[FX_INSERTS], p[FX_INSERTS][3];
     atomic_int bpm10;
     struct fx *slot[FX_INSERTS];  // the audio thread's own, following type and p
+    int was_track[FX_INSERTS];    // the audio thread's own: the track each was last seen on
 };
 int fx_inserts_init(struct fx_inserts *ins); // 0, or -1 with no memory for their buffers
 void fx_inserts_free(struct fx_inserts *ins);

@@ -67,25 +67,39 @@ static struct snapshot *take(struct os *s, const char *label) {
         n->memory[m].s->refs++;
     }
     n->nmemory = s->nmemory;
+    // The sequences. Room for every track's notes is made before the lock is taken: the audio
+    // thread waits a few hundred microseconds for it and then plays its block late, and thousands
+    // of mallocs are longer than that. Only this thread makes a track's arrays longer (cap,
+    // capauto), so they are read without it; the audio thread may take notes out meanwhile
+    // (ERASE held), so the counts are read with it.
+    struct room {
+        struct seq_note *notes;
+        struct seq_auto *autos;
+    } *room = calloc((size_t)SEQ_COUNT * SEQ_TRACKS, sizeof *room);
+    for (int q = 0; room && q < SEQ_COUNT; q++)
+        for (int t = 0; t < SEQ_TRACKS; t++) {
+            const struct seq_track *o = &s->seq.sequence[q].track[t];
+            struct room *r = &room[q * SEQ_TRACKS + t];
+            if (o->cap) r->notes = malloc((size_t)o->cap * sizeof *r->notes);
+            if (o->capauto) r->autos = malloc((size_t)o->capauto * sizeof *r->autos);
+        }
     pthread_mutex_lock(&s->seq.lock);
     memcpy(n->seqs, s->seq.sequence, sizeof(struct seq_sequence) * SEQ_COUNT);
     for (int q = 0; q < SEQ_COUNT; q++)
         for (int t = 0; t < SEQ_TRACKS; t++) {
             struct seq_track *k = &n->seqs[q].track[t];
             const struct seq_track *o = &s->seq.sequence[q].track[t];
-            k->notes = 0, k->autos = 0, k->cap = k->count, k->capauto = k->nauto;
-            if (o->count) {
-                k->notes = malloc((size_t)o->count * sizeof *k->notes);
-                if (k->notes) memcpy(k->notes, o->notes, (size_t)o->count * sizeof *k->notes);
-                else k->count = k->cap = 0;
-            }
-            if (o->nauto) {
-                k->autos = malloc((size_t)o->nauto * sizeof *k->autos);
-                if (k->autos) memcpy(k->autos, o->autos, (size_t)o->nauto * sizeof *k->autos);
-                else k->nauto = k->capauto = 0;
-            }
+            struct room *r = room ? &room[q * SEQ_TRACKS + t] : 0;
+            k->notes = r && o->count ? r->notes : 0, k->autos = r && o->nauto ? r->autos : 0;
+            if (k->notes) memcpy(k->notes, o->notes, (size_t)o->count * sizeof *k->notes), r->notes = 0;
+            else k->count = 0;
+            if (k->autos) memcpy(k->autos, o->autos, (size_t)o->nauto * sizeof *k->autos), r->autos = 0;
+            else k->nauto = 0;
+            k->cap = k->count, k->capauto = k->nauto;
         }
     pthread_mutex_unlock(&s->seq.lock);
+    for (int i = 0; room && i < SEQ_COUNT * SEQ_TRACKS; i++) free(room[i].notes), free(room[i].autos); // (those not needed)
+    free(room);
     return n;
 }
 

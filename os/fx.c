@@ -289,6 +289,7 @@ struct fx_state {
     double ph, ph2;
     float env, env2, gain, smooth;
     int hold, inited;
+    int laid; // how much of mem the effect's lines are laid over (the rest was never written)
     unsigned rnd;
 };
 
@@ -301,6 +302,7 @@ struct fx *fx_new(void) {
         return 0;
     }
     f->bpm = 120;
+    f->st->laid = (int)(sizeof f->st->mem / sizeof f->st->mem[0]);
     fx_reset(f); // touches the buffers now, so the audio thread never waits for memory
     return f;
 }
@@ -316,7 +318,8 @@ void fx_reset(struct fx *f) {
     memset(s->z, 0, sizeof s->z);
     memset(s->q, 0, sizeof s->q);
     s->ph = s->ph2 = 0, s->env = s->env2 = 0, s->gain = 1, s->smooth = 0, s->hold = 0, s->inited = 0, s->rnd = 12345;
-    memset(s->mem, 0, sizeof s->mem);
+    memset(s->mem, 0, (size_t)s->laid * sizeof s->mem[0]); // only what the last effect used: this runs on the audio thread
+    s->laid = 0;
 }
 
 void fx_set(struct fx *f, int type) {
@@ -332,6 +335,7 @@ static void lay(struct fx_state *s, const int *sizes, int n) {
         s->d[i].b = m, s->d[i].size = sizes[i], s->d[i].w = 0;
         m += sizes[i];
     }
+    s->laid = (int)(m - s->mem);
 }
 
 // ---- Reverbs ----
@@ -368,6 +372,7 @@ static void freeverb(struct fx *f, float *buf, int frames, float scale, float pr
             for (int i = 0; i < 4; i++) sizes[n++] = (int)((APL[i] + c * 23) * scale) + 1;
         }
         lay(s, sizes, 24);
+        s->laid = 2 * DLY_MAX + 8820; // (the pre-delay below too)
         s->inited = 1;
     }
     struct dl pre = {s->mem + 2 * DLY_MAX, 8820, 0}; // the pre-delay, after the tank's memory
@@ -443,7 +448,7 @@ static void plate(struct fx *f, float *buf, int frames, int snare) {
             dl_write(d, u);
             x = v + diff[j] * u;
         }
-        s->ph += 1.0 / SR;
+        s->ph += 1.0 / SR, s->ph -= s->ph >= 1; // (kept under 1: a float of it stays fine however long the effect runs)
         float mod = 8.0f * k * sinf(2 * PI_F * (float)s->ph);
         // Each half: a modulated allpass, a delay, damping, decay, an allpass, a delay.
         float tl = x + dl_tap(&s->d[11], s->d[11].size) * decay;
@@ -516,7 +521,7 @@ static void delay(struct fx *f, float *buf, int frames) {
     float wow = t == FX_TAPE ? k01(f->p[2]) : t == FX_ANALOG ? 0.15f : 0;
     for (int i = 0; i < frames; i++) {
         s->smooth += (target - s->smooth) * 0.0005f; // a moved time glides, like the tape slowing
-        s->ph += 0.5 / SR, s->ph2 += 6.0 / SR;
+        s->ph += 0.5 / SR, s->ph -= s->ph >= 1, s->ph2 += 6.0 / SR, s->ph2 -= s->ph2 >= 1;
         float dt = s->smooth * (1 + wow * (0.004f * sinf(2 * PI_F * (float)s->ph) + 0.0012f * sinf(2 * PI_F * (float)s->ph2)));
         if (dt < 2) dt = 2;
         float l = buf[i * 2], r = buf[i * 2 + 1], y[2];
@@ -579,7 +584,7 @@ static void juno(struct fx *f, float *buf, int frames) {
     static const float rate[3] = {0.513f, 0.863f, 9.75f}, depth[3] = {1.85f, 1.85f, 0.3f};
     float lp = lp_coef(3000 + 9000 * k01(f->p[1])), mix = k01(f->p[2]);
     for (int i = 0; i < frames; i++) {
-        s->ph += rate[mode] / SR;
+        s->ph += rate[mode] / SR, s->ph -= s->ph >= 1;
         float m = tri(s->ph) * depth[mode] * SR / 1000, base = 3.4f * SR / 1000;
         float l = buf[i * 2], r = buf[i * 2 + 1], in = (l + r) * 0.5f;
         dl_write(&s->d[0], in);
@@ -600,7 +605,7 @@ static void phaser(struct fx *f, float *buf, int frames) {
     float lo = t == FX_SMALLSTONE ? 100 : 250, hi = t == FX_DP4 ? 4000 : t == FX_SMALLSTONE ? 3500 : 2500;
     if (t == FX_SMALLSTONE) depth = 1;
     for (int i = 0; i < frames; i++) {
-        s->ph += rate / SR;
+        s->ph += rate / SR, s->ph -= s->ph >= 1;
         for (int c = 0; c < 2; c++) {
             // The DP4 spreads its two sides a quarter turn apart; the pedals are mono.
             double ph = s->ph + (t == FX_DP4 && c ? 0.25 : 0);
@@ -622,7 +627,7 @@ static void univibe(struct fx *f, float *buf, int frames) {
     int vibrato = f->p[2] >= 64;
     static const float stagger[4] = {1.0f, 2.2f, 6.8f, 15.0f};
     for (int i = 0; i < frames; i++) {
-        s->ph += rate / SR;
+        s->ph += rate / SR, s->ph -= s->ph >= 1;
         float lamp = 0.5f + 0.5f * sinf(2 * PI_F * (float)s->ph);
         lamp = lamp * lamp; // the bulb: quick to brighten, slow to fade
         for (int c = 0; c < 2; c++) {
@@ -643,7 +648,7 @@ static void flanger(struct fx *f, float *buf, int frames) {
     float rate = 0.05f + 4.95f * k01(f->p[0]) * k01(f->p[0]), depth = k01(f->p[1]);
     float fb = 0.9f * (f->p[2] - 64) / 63.0f;
     for (int i = 0; i < frames; i++) {
-        s->ph += rate / SR;
+        s->ph += rate / SR, s->ph -= s->ph >= 1;
         for (int c = 0; c < 2; c++) {
             float lfo = 0.5f + 0.5f * tri(s->ph + (c ? 0.25 : 0));
             float dt = (0.3f + 6.5f * depth * lfo) * SR / 1000;
@@ -660,7 +665,7 @@ static void rhodes(struct fx *f, float *buf, int frames) {
     struct fx_state *s = f->st;
     float rate = 0.5f + 8.5f * k01(f->p[0]), depth = k01(f->p[1]), stereo = k01(f->p[2]);
     for (int i = 0; i < frames; i++) {
-        s->ph += rate / SR;
+        s->ph += rate / SR, s->ph -= s->ph >= 1;
         float a = sinf(2 * PI_F * (float)s->ph), b = sinf(2 * PI_F * (float)s->ph + PI_F * stereo);
         buf[i * 2] *= 1 - depth * (0.5f + 0.5f * a);
         buf[i * 2 + 1] *= 1 - depth * (0.5f + 0.5f * b);
@@ -941,7 +946,7 @@ static void jc(struct fx *f, float *buf, int frames) {
     bq_set(&s->q[1], 3, 500, 0.8f, -2); // its slight mid scoop
     float depth = k01(f->p[1]), vol = 0.3f + 1.4f * k01(f->p[2]);
     for (int i = 0; i < frames; i++) {
-        s->ph += 0.7 / SR;
+        s->ph += 0.7 / SR, s->ph -= s->ph >= 1;
         float l = bq(&s->q[1], 0, bq(&s->q[0], 0, buf[i * 2])) * vol;
         float r = bq(&s->q[1], 1, bq(&s->q[0], 1, buf[i * 2 + 1])) * vol;
         float m = (l + r) * 0.5f;
@@ -988,7 +993,7 @@ static void mfc42(struct fx *f, float *buf, int frames) {
     for (int i = 0; i < frames; i++) {
         float in = 0.5f * (fabsf(buf[i * 2]) + fabsf(buf[i * 2 + 1]));
         s->env = in > s->env ? s->env + (in - s->env) * 0.01f : s->env * 0.9995f;
-        s->ph += 0.35 / SR;
+        s->ph += 0.35 / SR, s->ph -= s->ph >= 1;
         float sweep = envd * (s->env * 4 > 1 ? 1 : s->env * 4) * 0.5f + lfod * 0.4f * sinf(2 * PI_F * (float)s->ph);
         float pos = base + sweep;
         pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
@@ -1120,7 +1125,7 @@ static void vinyl(struct fx *f, float *buf, int frames) {
     float makeup = powf(10, comp * 30 * (1 - 1 / ratio) * 0.7f / 20);
     float att = expf(-1 / (0.003f * SR)), rel = expf(-1 / (0.12f * SR));
     for (int i = 0; i < frames; i++) {
-        s->ph += 0.55 / SR, s->ph2 += 6.5 / SR;
+        s->ph += 0.55 / SR, s->ph -= s->ph >= 1, s->ph2 += 6.5 / SR, s->ph2 -= s->ph2 >= 1;
         float dt = 40 + wow * (90 * sinf(2 * PI_F * (float)s->ph) + 18 * sinf(2 * PI_F * (float)s->ph2) + 110);
         float l = buf[i * 2], r = buf[i * 2 + 1];
         float e = follower(&s->env, fabsf(l) > fabsf(r) ? l : r, att, rel);
@@ -1399,6 +1404,12 @@ void fx_inserts_free(struct fx_inserts *ins) {
 
 void fx_inserts_process(struct fx_inserts *ins, int track, float *buf, int frames) {
     double bpm = atomic_load_explicit(&ins->bpm10, memory_order_relaxed) / 10.0;
+    // A slot taken off its track, or given to another: what it still holds (echoes, a reverb's
+    // tail) is the old track's, and is not to come out on the next one.
+    for (int i = 0; i < FX_INSERTS; i++) {
+        int on = atomic_load_explicit(&ins->track[i], memory_order_relaxed);
+        if (ins->slot[i] && on != ins->was_track[i]) ins->slot[i]->type = FX_OFF, ins->was_track[i] = on; // (set again, cleared, when next used)
+    }
     for (int pos = 0; pos < FX_INSERTS; pos++)
         for (int i = 0; i < FX_INSERTS; i++) {
             if (atomic_load_explicit(&ins->track[i], memory_order_relaxed) != track) continue;

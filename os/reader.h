@@ -36,7 +36,7 @@ struct reader {
     float held[2]; // what the DAC holds now
     long memo_k;   // FIXED: the machine's sample last worked out (1 + its number; 0 none), and its value
     float memo[2];
-    long win_k;    // a machine that interpolates: the six samples about the position (1 + the first's number; 0 none)
+    long win_k;    // a machine that interpolates: the six samples about the position (3 + the first's number, which is -2 at the least; 0 none)
     float win[6][2];
     float de[2]; // FIXED, a machine with emphasis: the playback cut's state, each side
     unsigned memo_gen; // the machine it was worked out for (the engine counts its changes)

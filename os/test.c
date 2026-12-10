@@ -11738,7 +11738,7 @@ static void test_reader(void) {
             engine_note_on(&e, 0, 127, st, &q);
             render(1); // the machine is set for the block
             struct machine m = {26040, 16, f, 0, 0, 0, 0};
-            for (long k = 0; k < 1771; k++) {
+            for (long k = 0; k < 3560; k++) { // the whole sound, its two ends too (3543 machine samples)
                 float a[2], b[2];
                 engine_test_machine_sample(&e, st, k, &a[0], &a[1]);
                 machine_fetch(&m, st->data, st->frames, 2, 44100, k, &b[0], &b[1]);

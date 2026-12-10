@@ -830,7 +830,8 @@ static double synth_pitch(struct voice *v, int bend, int mod, int frames, float 
 #define PITCH_STEPS 4096
 
 // The machine's input filter as rows of weights for one pair of rates (engine.h): made when a
-// pair is first met (a few thousand table reads, on the thread rendering), kept for the
+// pair is first met (129 rows of up to ENGINE_BANK_TAPS weights, on the thread rendering: a few
+// tenths of a millisecond on a computer, not measured on the device), kept for the
 // ENGINE_BANKS pairs last met.
 static const struct machine_bank *bank_for(struct engine *e, int rate, struct machine_kernel kn) {
     struct machine_bank *banks = e->mach.banks, *b = 0, *old = &banks[0];
@@ -874,7 +875,7 @@ static void machine_sample(const struct machine *m, const struct machine_bank *b
     int ch = s->channels;
     double t = (double)k * s->rate / m->clock_hz;
     long first = (long)floor(t) - (b ? b->before : 0);
-    if (!b || first < 0 || first + b->taps > s->frames) { // nothing to filter, or at the sound's ends
+    if (!b) { // nothing to filter, or no weights to be had
         machine_fetch(m, s->data, s->frames, ch, s->rate, k, l, r);
         return;
     }
@@ -882,8 +883,11 @@ static void machine_sample(const struct machine *m, const struct machine_bank *b
     int p = (int)ph;
     if (p >= ENGINE_BANK_PHASES) p = ENGINE_BANK_PHASES - 1;
     float g = ph - (float)p;
-    float fl, fr;
-    machine_dot(s->data + first * ch, ch, b->w[p], b->w[p + 1], g, b->taps, &fl, &fr);
+    float fl = 0, fr = 0;
+    // At the sound's ends the frames that are not there count as silence (as machine_fetch has
+    // it): the part of the row that is over the sound.
+    long from = first < 0 ? -first : 0, to = first + b->taps > s->frames ? s->frames - first : b->taps;
+    if (to > from) machine_dot(s->data + (first + from) * ch, ch, b->w[p] + from, b->w[p + 1] + from, g, (int)(to - from), &fl, &fr);
     *l = machine_word(m, fl, k, 0, s->frames);
     *r = ch == 2 ? machine_word(m, fr, k, 1, s->frames) : *l;
 }
@@ -966,6 +970,19 @@ static inline int voice_in_sound(struct voice *v, int32_t start, int32_t end, do
         }
     }
     return 1;
+}
+
+// A short list of slots (as many as there are voices at most): is one in it, and putting one in.
+static inline int slot_in(const int *list, int n, int slot) {
+    for (int i = 0; i < n; i++)
+        if (list[i] == slot) return 1;
+    return 0;
+}
+
+static inline int slot_mark(int *list, int n, int slot) {
+    if (slot < 0 || slot >= ENGINE_SLOTS || slot_in(list, n, slot) || n >= ENGINE_VOICES) return n;
+    list[n] = slot;
+    return n + 1;
 }
 
 static void render_voice(struct engine *e, struct voice *v, float *out, int frames, int e_bend, int e_mod) {
@@ -1077,7 +1094,8 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                     }
                     if (rd->mode == READER_FIXED) { // the machine's sample there (4.12 steps are well over the 1e-4)
                         float ml, mr;
-                        long mk = (long)(v->pos / mper + 1e-4);
+                        double mq = v->pos / mper; // the position in the machine's samples
+                        long mk = (long)(mq + 1e-4);
                         if (!e->mach.m.interp) {
                             if (rd->memo_k != mk + 1 || rd->memo_gen != e->mach.gen) { // pitched down the same one is asked for again and again
                                 machine_sample(&e->mach.m, mbank, s, mk, &rd->memo[0], &rd->memo[1]);
@@ -1088,10 +1106,10 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                             // Six of the machine's samples about the position, two before it to three
                             // after, weighed by how far past the first of the middle pair it is. Those
                             // already worked out are kept: a step on is one new sample.
-                            double at = v->pos / mper - (double)mk; // (at its own pitch: none, to the last bit)
+                            double at = mq - (double)mk; // (at its own pitch: none, to the last bit)
                             int ph = at <= 1e-6 ? 0 : (int)(at * MACHINE_INTERP_PHASES);
                             if (ph >= MACHINE_INTERP_PHASES) ph = MACHINE_INTERP_PHASES - 1;
-                            long base = mk - 2, lastk = (long)((end - 1) / mper), d = base - (rd->win_k - 1);
+                            long base = mk - 2, lastk = (long)((end - 1) / mper), d = base - (rd->win_k - 3);
                             int from = 0, to = MACHINE_INTERP_TAPS; // the ones to work out
                             if (rd->win_k && rd->memo_gen == e->mach.gen && d > -MACHINE_INTERP_TAPS && d < MACHINE_INTERP_TAPS) {
                                 if (d > 0) memmove(rd->win[0], rd->win[d], (size_t)(MACHINE_INTERP_TAPS - d) * sizeof rd->win[0]), from = MACHINE_INTERP_TAPS - (int)d;
@@ -1104,7 +1122,7 @@ static void render_voice(struct engine *e, struct voice *v, float *out, int fram
                                 k = k < 0 ? 0 : k > lastk ? (lastk < 0 ? 0 : lastk) : k;
                                 machine_sample(&e->mach.m, mbank, s, k, &rd->win[j][0], &rd->win[j][1]);
                             }
-                            rd->win_k = base + 1, rd->memo_gen = e->mach.gen, rd->memo_k = 0;
+                            rd->win_k = base + 3, rd->memo_gen = e->mach.gen, rd->memo_k = 0;
                             const float *w = machine_interp_w[ph];
                             ml = mr = 0;
                             for (int j = 0; j < MACHINE_INTERP_TAPS; j++) ml += w[j] * rd->win[j][0], mr += w[j] * rd->win[j][1];
@@ -1261,7 +1279,7 @@ void engine_render(struct engine *e, float *out, int frames) {
     for (int b = 0; b < ENGINE_INSERTS; b++)
         if (e->ins_track[b]) memset(e->ins_buf[b], 0, (size_t)frames * 2 * sizeof(float));
     if (e->hook) e->hook(e->hook_ctx, e, frames);
-    unsigned char playing[ENGINE_SLOTS] = {0};
+    int lit[ENGINE_VOICES], nlit = 0; // the slots with a voice in this block (a voice has one slot)
     int bend = atomic_load_explicit(&e->bend, memory_order_relaxed);
     int mod = atomic_load_explicit(&e->mod, memory_order_relaxed);
     int active = 0;
@@ -1335,7 +1353,7 @@ void engine_render(struct engine *e, float *out, int frames) {
                 for (int n = 0; n < frames * 2; n++) e->ins_buf[ins][n] += one[n] * g_mix; // fader, pan and sends after
                 if (v->stage != V_FREE) {
                     active++;
-                    if (v->pad >= 0 && v->pad < ENGINE_SLOTS) playing[v->pad] = 1;
+                    nlit = slot_mark(lit, nlit, v->pad);
                 }
                 continue;
             }
@@ -1350,7 +1368,7 @@ void engine_render(struct engine *e, float *out, int frames) {
             }
             if (v->stage != V_FREE) {
                 active++;
-                if (v->pad >= 0 && v->pad < ENGINE_SLOTS) playing[v->pad] = 1;
+                nlit = slot_mark(lit, nlit, v->pad);
             }
             continue;
         }
@@ -1361,7 +1379,7 @@ void engine_render(struct engine *e, float *out, int frames) {
             v->track_cut = cut, v->track_pan = pan;
             if (v->stage != V_FREE) {
                 active++;
-                if (v->pad >= 0 && v->pad < ENGINE_SLOTS) playing[v->pad] = 1;
+                nlit = slot_mark(lit, nlit, v->pad);
             }
             continue;
         }
@@ -1384,7 +1402,7 @@ void engine_render(struct engine *e, float *out, int frames) {
         }
         if (v->stage != V_FREE) {
             active++;
-            if (v->pad >= 0 && v->pad < ENGINE_SLOTS) playing[v->pad] = 1;
+            nlit = slot_mark(lit, nlit, v->pad);
         }
     }
     for (int b = 0; b < ENGINE_INSERTS && e->insert_hook; b++) { // each track with inserts: its effects, fader, pan, sends
@@ -1435,19 +1453,29 @@ void engine_render(struct engine *e, float *out, int frames) {
     e->now += frames;
     float was = atomic_load_explicit(&e->load, memory_order_relaxed);
     atomic_store_explicit(&e->load, took > was ? took : was * 0.995f + took * 0.005f, memory_order_relaxed);
-    for (int i = 0; i < ENGINE_SLOTS; i++) atomic_store_explicit(&e->playing[i], playing[i], memory_order_relaxed);
+    // Which slots sound, for the pad lights: only those of the last block and of this one are
+    // written (not all ENGINE_SLOTS of them, every block).
+    for (int i = 0; i < e->nlit; i++)
+        if (!slot_in(lit, nlit, e->lit[i])) atomic_store_explicit(&e->playing[e->lit[i]], 0, memory_order_relaxed);
+    for (int i = 0; i < nlit; i++) atomic_store_explicit(&e->playing[lit[i]], 1, memory_order_relaxed);
+    memcpy(e->lit, lit, sizeof lit), e->nlit = nlit;
     { // each pad's newest note (its first layer): where it is, for the screens' playhead
-        static int32_t at[ENGINE_SLOTS];
-        static uint32_t newest[ENGINE_SLOTS];
-        static unsigned char seen[ENGINE_SLOTS];
-        memset(seen, 0, sizeof seen);
+        int slot[ENGINE_VOICES], n = 0;
+        int32_t at[ENGINE_VOICES];
+        uint32_t newest[ENGINE_VOICES];
         for (int i = 0; i < ENGINE_VOICES; i++) {
             const struct voice *v = &e->voice[i];
             if (v->stage == V_FREE || v->fading || v->layer || v->pad < 0 || v->pad >= ENGINE_SLOTS) continue;
-            if (seen[v->pad] && (int32_t)(v->age - newest[v->pad]) < 0) continue;
-            seen[v->pad] = 1, newest[v->pad] = v->age, at[v->pad] = (int32_t)v->pos;
+            int k = 0;
+            while (k < n && slot[k] != v->pad) k++;
+            if (k < n && (int32_t)(v->age - newest[k]) < 0) continue;
+            if (k == n) slot[n++] = v->pad;
+            newest[k] = v->age, at[k] = (int32_t)v->pos;
         }
-        for (int i = 0; i < ENGINE_SLOTS; i++) atomic_store_explicit(&e->play_pos[i], seen[i] ? at[i] : -1, memory_order_relaxed);
+        for (int i = 0; i < e->nheads; i++)
+            if (!slot_in(slot, n, e->heads[i])) atomic_store_explicit(&e->play_pos[e->heads[i]], -1, memory_order_relaxed);
+        for (int i = 0; i < n; i++) atomic_store_explicit(&e->play_pos[slot[i]], at[i], memory_order_relaxed);
+        memcpy(e->heads, slot, sizeof slot), e->nheads = n;
     }
     atomic_store_explicit(&e->voices, active, memory_order_relaxed);
     float pl = atomic_load_explicit(&e->peak_l, memory_order_relaxed);
