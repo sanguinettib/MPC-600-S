@@ -10460,9 +10460,10 @@ static void test_prefs(const char *shot_dir) {
     frame(&in);
     CHECK(os.screen_scheme == SCREEN_MPC60 && lcd_bg != 0x408cfa);
     if (shot_dir) write_shot(shot_dir, "prefs");
-    tap(IN_B3); // <Page 2>: Recording Preferences first, then Sampling
-    CHECK(os.cursor_prefs == 13);
-    os.cursor_prefs = 11;
+    tap(IN_B3); // <Page 2>: the sequencer's
+    CHECK(os.cursor_prefs == 5);
+    tap(IN_B3), tap(IN_B3); // <Page 3>: Sound Reader; <Page 4>: Recording
+    CHECK(os.cursor_prefs == 11);
     in.encoder = 1; // Loop Conv: IMMEDIATE (the default), AFTER 1ST LOOP
     CHECK(os.loop_conv == LOOP_CONV_IMMEDIATE);
     frame(&in);
@@ -10527,7 +10528,7 @@ static void test_prefs(const char *shot_dir) {
     CHECK(os.start_mode == REC_MONO_L && os.rec_set[4].mode == REC_MONO_L && os.rec_set[2].mode == REC_MONO_LR);
     in.encoder = -1;
     frame(&in);
-    tap(IN_B3); // <Page 3>: USB Audio Out, then Outs to DAW, ON to start
+    tap(IN_B3); // <Page 5>: USB. USB Audio Out, then Outs to DAW, ON to start
     CHECK(os.cursor_prefs == 6 && os.outs_daw == 1);
     os.cursor_prefs = 21;
     { struct input idle = blank(); frame(&idle); }
@@ -10568,13 +10569,12 @@ static void test_prefs(const char *shot_dir) {
         frame(&t);
     }
     ASR_PART(0);
-    tap(IN_B3); // <Page 4>: the fork's. Pads and Display first, then the Sound Reader
-    CHECK(os.cursor_prefs == 35);
-    tap(IN_B3); // <Page 1>
+    tap(IN_B3); // <Page 6>: Effects. FX Routing first
+    CHECK(os.cursor_prefs == 22);
+    if (shot_dir) write_shot(shot_dir, "prefs6");
+    tap(IN_B3); // round to <Page 1>
     CHECK(os.cursor_prefs == 0);
-    tap(IN_B3), tap(IN_B3), tap(IN_B3); // <Page 4>, and on it the Reader: NATIVE to start; the engine told at once
-    os.cursor_prefs = 25;
-    { struct input idle = blank(); frame(&idle); }
+    tap(IN_B3), tap(IN_B3); // <Page 3>: Reader, NATIVE to start; the engine told at once
     CHECK(os.cursor_prefs == 25 && os.reader == READER_NATIVE && os.reader_clock == 40000);
     in = blank(), in.encoder = 2;
     frame(&in);
@@ -10646,16 +10646,16 @@ static void test_prefs(const char *shot_dir) {
         CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
         // With FIXED the machine has the rate and bits: the Recording page has no fields for them.
         os.reader = READER_FIXED;
-        os.cursor_prefs = 12; // Root Auto-Detect, the last on page 2
+        os.cursor_prefs = 12; // Root Auto-Detect, on the Recording page
         in = blank(), in.encoder_press = 1;
         frame(&in);
-        CHECK(os.cursor_prefs == 16); // round to Normalize: Sample Rate, Bit Rate and Anti-Aliasing are not there
+        CHECK(os.cursor_prefs == 16); // on to Normalize: Sample Rate, Bit Rate and Anti-Aliasing are not there
         if (shot_dir) write_shot(shot_dir, "prefs4_recording_fixed");
         os.reader = READER_NATIVE, os.reader_clock = 40000, os.cursor_prefs = 25;
         { struct input idle = blank(); frame(&idle); }
         engine_set_reader(&e, READER_NATIVE, 40000, 12);
     }
-    os.cursor_prefs = 32; // Backlight (page 4), full to start
+    os.cursor_prefs = 32; // Backlight (with the lights, on page 1), full to start
     CHECK(os.backlight == PANEL_BACKLIGHT_LEVELS);
     { struct input idle = blank(); frame(&idle); }
     if (shot_dir) write_shot(shot_dir, "prefs5");

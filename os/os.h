@@ -209,7 +209,7 @@ struct os {
     struct midi_settings midi;
     int km_owner[ENGINE_KEYMAPS]; // MULTI: which S600 slot (1 + it) each engine key map is, or 0
     int prog_refresh, prog_inst;  // Program Config: a program (1 + it) whose Type or Inst changed, and its new Inst (+ 2)
-    int auto_root;                // Auto Root (Additional Settings 2): a sound's ROOT found when it is loaded
+    int auto_root;                // Auto Root (Additional Settings 4): a sound's ROOT found when it is loaded
     struct fx_inserts ins;        // the eight insert slots (types and settings the audio thread follows)
     int ins_cursor, ins_sel;      // the Insert page: its field, and which of the track's chain
     int multi_pressed;            // the pad last pressed on the MULTI screen (the instrument stays selected)
@@ -308,8 +308,8 @@ struct os {
     void (*midi_usb_send)(const unsigned char *m, int n); // USB MIDI only (the outputs' message to LA DAW), or NULL
     unsigned char outs_sent[160]; // that message as last sent, to send again only when it changes
     int outs_sent_n, outs_sent_playing;
-    int asr_look_off; // Settings 3, ASR-10 Look OFF: the Effects pages in the MPC's colours (ON to start)
-    int outs_daw; // Additional Settings 3, Outs to DAW: that message sent (ON to start)
+    int asr_look_off; // Additional Settings 6, ASR-10 Look OFF: the Effects pages in the MPC's colours (ON to start)
+    int outs_daw; // Additional Settings 5, Outs to DAW: that message sent (ON to start)
     int wheel_fields; // Additional Settings 1, Wheel Turn: 0 VALUE (SHIFT + turn moves the cursor), 1 FIELD (the other way)
     void (*midi_ports)(int ext, int usb); // which ports are switched on, or NULL
     int midi_held[128]; // engine slot + 1 a MIDI note is sounding on, or 0
@@ -453,7 +453,7 @@ struct os {
     int infx_mode;                // FXM_*
     int infx_pad;                 // PAD: the pad (in the program) the chain is on
     int sends_fx, cursor_sends;   // the mixer's FX Sends page: which effect's sends show
-    // FX Routing (Additional Settings 3): CLASSIC, the nine Track FX sends of KNOB FX; or RACK,
+    // FX Routing (Additional Settings 6): CLASSIC, the nine Track FX sends of KNOB FX; or RACK,
     // three send buses A-C (K1-K3) with chains, see fx.h.
     int fx_routing;
     struct fx_rack rack;
@@ -501,7 +501,7 @@ struct os {
     int pad_bright; // Pad Bright: how bright the pads light, 1 to PAD_BRIGHT_LEVELS (full)
     int pads_sel;   // the pad of the bank shown that is the selected one, where pads are sounds; -1 none
 #define PAD_BRIGHT_LEVELS 6
-    int lit_pads;      // Additional Settings 4: LIT_PADS_*
+    int lit_pads;      // Additional Settings 1: LIT_PADS_*
     unsigned pads_have; // a bit a pad of the bank shown: lit by Pad Lights (all, or those with a sound)
     // Save/Load (Shift + Pad 16).
     const char *data_dir;         // MPC600S on the card, or NULL (tests point it at a folder)
@@ -537,8 +537,8 @@ struct os {
     int machine_interp; // its pitch: 0 stepped, 1 interpolated
     int machine_hiss; // the noise of its outputs: dB below full scale, 0 none
     int machine_in, machine_noise, machine_out; // its input filter (MACHINE_IN_*), noise (dB below full scale, 0 none) and output filter (0, 1)
-    int reader, reader_clock; // Additional Settings 4: how sounds are read (READER_*), and the FIXED clock in Hz
-    int backlight;                  // Additional Settings 4: the display's light, 1..PANEL_BACKLIGHT_LEVELS
+    int reader, reader_clock; // Additional Settings 3: how sounds are read (READER_*), and the FIXED clock in Hz
+    int backlight;                  // Additional Settings 1: the display's light, 1..PANEL_BACKLIGHT_LEVELS
     void (*set_backlight)(int level); // tells the panel, or NULL
     const struct usbmode_hooks *usbmode; // USB DATA MODE, or NULL where there is none
     int usbm_op, usbm_ask, usbm_watch;   // the step last started; the "Exit anyway?" question; left while starting

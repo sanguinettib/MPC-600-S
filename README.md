@@ -18,7 +18,7 @@ The build finds the files by itself: with them in `os/` (from upstream) the ASR-
 
 ### Sound Reader
 
-A setting for how every sound is played (Additional Settings, page 4):
+A setting for how every sound is played (Additional Settings, page 3):
 
 - **NATIVE**: as in the original.
 - **VARIABLE**: each sound is played as a DAC clocked at the sound's own rate times its pitch would play it. Pitched up it does not alias; pitched down the DAC's images become audible.
@@ -43,7 +43,7 @@ The design is described in [docs/audio-architecture.md](docs/audio-architecture.
 
 ### Settings pages
 
-Additional Settings keeps upstream's three pages and adds a fourth for the fork's own settings: Pads and Display (Pad Bright, Lit Pads, Backlight) and Sound Reader. With Reader FIXED, the recording pages show MACHINE for Sample Rate, Bit Rate and Anti-Aliasing, because the machine sets them.
+Additional Settings is six pages, one subject each, in the same fixed-size font as every other page: Lights and Controls, Sequencer, Sound Reader, Recording, USB, Effects. (Upstream 2.2 draws its settings in a smaller font to fit three pages; this fork does not.) With Reader FIXED, the recording pages show MACHINE for Sample Rate, Bit Rate and Anti-Aliasing, because the machine sets them.
 
 ## Video manual
 
@@ -82,7 +82,7 @@ Help for the current page: **SHIFT + SAMPLE REC**. Procedure and troubleshooting
 | Multisampling | Auto Sampler (you play each note; pitch detected, mapped by pitch and velocity on completion); Auto Map from file names and pitch detection (YIN); Root Auto-Detect for S600 sounds |
 | Live Looper | One-pass takes dropped onto pads while the sequence keeps looping; layers without stopping; delete last take; conversion during the pass (IMMEDIATE) or after the first loop (AFTER 1ST LOOP), bit-identical either way; MIDI footswitch start/stop (AUDIO REC) |
 | Footswitch | Any MIDI channel and CC, learned from one press; polarity worked out automatically (AUTO), or set |
-| Recording defaults | Global start values on Additional Settings 2: sample rate (29.76 kHz; slider rates or SET to any), bit rate (12), anti-aliasing, normalize, Input Thru, mode |
+| Recording defaults | Global start values on Additional Settings 4: sample rate (29.76 kHz; slider rates or SET to any), bit rate (12), anti-aliasing, normalize, Input Thru, mode |
 | Editing | Trim, loop, zones (pad marks, equal regions, or TRANSIENT: a zone at every drum hit), warp, S-series timestretch, print effects; audio tracks; resampling |
 | Stem separation | Open-Unmix UMX-HQ on device: drums, bass, vocals, music; up to 20 s per sound |
 | Effects | V2.2 Effects page: three send effects (A, B, C on the mixer's K1–K3), 8 inserts on any track or pad, an input chain; all 50 effects of the Ensoniq ASR-10 (also on the CLASSIC pages; ES5510 programs converted to C, bit-exact with the chip, 196 factory variations) plus our own reverbs, delays, modulation, drives, amps, cabinets and EQs; no fixed effect limit, a CPU meter that warns at 75%; track mixer with EQ; master EQ and compression |

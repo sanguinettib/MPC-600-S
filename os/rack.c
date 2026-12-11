@@ -1,4 +1,4 @@
-// The FX Rack (FX Routing: RACK, Additional Settings 3): three send buses A, B and C, one for
+// The FX Rack (FX Routing: RACK, Additional Settings 6): three send buses A, B and C, one for
 // each K knob, every track sending to each; each bus a chain of up to four effects, with its
 // Return. The FX Sends page (mixer, B3) shows a track's three sends; <Rack> there opens the
 // buses. CLASSIC keeps the nine Track FX sends of KNOB FX as they were.
