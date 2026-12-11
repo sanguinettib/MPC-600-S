@@ -10,6 +10,7 @@
 #include "lcd.h"
 #include "os.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { P_NOW, P_STEP, P_EVENTS }; // then three fields a note: note, velocity, duration
@@ -334,22 +335,105 @@ static void note_name(int n, char *b, size_t size) { // C3 = 60, as the Atari se
     snprintf(b, size, "%s%d", N[n % 12], n / 12 - 2);
 }
 
-static void grid_frame(struct os *s, struct ui *u, const struct input *in) {
+// The Nudge window (SHIFT + B2 on a note): the wheel sets how many ticks, - EARLIER, + LATER;
+// B3 <Do it> moves the selected row's notes at Now that far (Now goes with them), B1 <Cancel>.
+static void nudge_input(struct os *s, struct ui *u, const struct input *in, int mode, int row) {
+    struct seq *sq = &s->seq;
+    int mag = abs(s->nudge_ticks), dir = s->nudge_ticks < 0 ? -1 : 1;
+    if (in->encoder) mag = clampi(mag + in->encoder, 1, SEQ_PPQ * 4);
+    if (input_down(in, IN_MINUS)) dir = -1;
+    if (input_down(in, IN_PLUS)) dir = 1;
+    s->nudge_ticks = dir * mag;
+    if (input_down(in, IN_B1)) s->grid_nudge = 0;
+    if (!input_down(in, IN_B3)) return;
+    s->grid_nudge = 0;
+    os_undo_save(s, "Grid Nudge");
+    pthread_mutex_lock(&sq->lock);
+    struct seq_sequence *q = &sq->sequence[sq->current];
+    struct seq_track *k = &q->track[sq->track];
+    int len = seq_length(q), to = clampi((int)s->step_tick + s->nudge_ticks, 0, len - 1), moved = 0;
+    for (int i = 0; i < k->count; i++) {
+        struct seq_note *nt = &k->notes[i];
+        if (nt->tick != s->step_tick || note_row(s, mode, nt->note, nt->tune, nt->vel) != row) continue;
+        nt->tick = (uint32_t)to;
+        moved++;
+    }
+    if (moved) {
+        seq_sort_track(k);
+        s->step_tick = (uint32_t)to;
+    }
+    pthread_mutex_unlock(&sq->lock);
+    char msg[32];
+    snprintf(msg, sizeof msg, moved ? "Nudged %+d ticks" : "No note here", s->nudge_ticks);
+    os_toast(s, u, msg);
+}
+
+static void nudge_draw(struct os *s, struct ui *u) {
+    int x = 40, y = 90, w = UI_W - 80, h = 64;
+    lcd_fill(u, x, y, w, h, LCD_BG);
+    lcd_box(u, x, y, w, h);
+    lcd_small_text(u, x + 8, y + 7, "NUDGE NOTE", LCD_FG);
+    hline(u, x, y + 18, w, 0);
+    char line[40];
+    snprintf(line, sizeof line, "Move:  %s", s->nudge_ticks < 0 ? "EARLIER" : "LATER");
+    lcd_small_text(u, x + 8, y + 24, line, LCD_FG);
+    snprintf(line, sizeof line, "Ticks: %d", abs(s->nudge_ticks));
+    lcd_small_text(u, x + 8, y + 36, line, LCD_FG);
+    lcd_small_text(u, x + 8, y + 50, "Wheel ticks  - earlier  + later", LCD_FG);
+}
+
+// - and + go a Step back or on, stopping on any note in between (one off the grid), and its row is
+// picked when the selected row has none there. Caller holds the lock.
+static void step_move(struct os *s, const struct seq_track *k, int mode, int d, int step, int len) {
+    uint32_t now = s->step_tick, edge;
+    if (d > 0) edge = (now / (uint32_t)step + 1) * (uint32_t)step;
+    else edge = now % (uint32_t)step ? now / (uint32_t)step * (uint32_t)step : now >= (uint32_t)step ? now - (uint32_t)step : 0;
+    long best = -1;
+    for (int i = 0; i < k->count; i++) {
+        const struct seq_note *nt = &k->notes[i];
+        if (note_row(s, mode, nt->note, nt->tune, nt->vel) < 0) continue;
+        if (d > 0 && nt->tick > now && nt->tick < edge && (best < 0 || nt->tick < (uint32_t)best)) best = nt->tick;
+        if (d < 0 && nt->tick < now && nt->tick > edge && (best < 0 || nt->tick > (uint32_t)best)) best = nt->tick;
+    }
+    if (best < 0) {
+        s->step_tick = (uint32_t)clampi((int)edge, 0, len - 1);
+        return;
+    }
+    s->step_tick = (uint32_t)best;
+    int row = mode == G_MIDI ? s->step_mnote - s->step_mtop : s->step_row, other = -1, other_note = 0;
+    for (int i = 0; i < k->count; i++) {
+        const struct seq_note *nt = &k->notes[i];
+        if (nt->tick != (uint32_t)best) continue;
+        int r = note_row(s, mode, nt->note, nt->tune, nt->vel);
+        if (r == row) return; // the selected row has one: keep it
+        if (r >= 0 && other < 0) other = r, other_note = nt->note;
+    }
+    if (mode == G_MIDI) midi_select(s, other_note);
+    else s->step_row = other;
+}
+
+static void grid_frame(struct os *s, struct ui *u, const struct input *real) {
     struct seq *sq = &s->seq;
     int moved = 0, mode = grid_mode(s);
     if (mode == G_MIDI) midi_select(s, s->step_mnote);
+    struct input none;
+    const struct input *in = real;
+    if (s->grid_nudge) { // the window has the keys
+        nudge_input(s, u, real, mode, mode == G_MIDI ? s->step_mnote - s->step_mtop : s->step_row);
+        input_begin(&none, 0);
+        none.shift = real->shift;
+        in = &none;
+    }
     pthread_mutex_lock(&sq->lock);
     struct seq_sequence *q = &sq->sequence[sq->current];
     struct seq_track *k = &q->track[sq->track];
     int len = seq_length(q), step = step_ticks(sq), page = step * G_COLS;
     int d_step = in->shift ? 0 : input_down(in, IN_PLUS) - input_down(in, IN_MINUS);
     if (d_step) {
-        long t = (long)s->step_tick + (long)d_step * step;
-        if (d_step < 0 && s->step_tick % (uint32_t)step) t = (long)(s->step_tick / (uint32_t)step * (uint32_t)step);
-        s->step_tick = (uint32_t)clampi((int)t, 0, len - 1);
+        step_move(s, k, mode, d_step, step, len);
         moved = 1;
     }
-    if (input_down(in, IN_B2) || input_down(in, IN_B3)) { // a page back or on, the same column
+    if (!in->shift && (input_down(in, IN_B2) || input_down(in, IN_B3))) { // a page back or on, the same column
         long t = (long)s->step_tick + (input_down(in, IN_B3) ? page : -page);
         if (t >= 0 && t < len) s->step_tick = (uint32_t)t, moved = 1;
     }
@@ -385,6 +469,13 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *in) {
     } else if (in->shift && input_down(in, IN_B1)) {
         os_toast(s, u, mode == G_VEL ? "16 Levels Velocity: rows are velocities" : "No note here");
     }
+    if (in->shift && input_down(in, IN_B2)) { // <Nudge>: the window, for the note under the cursor
+        if (on_note) {
+            s->grid_nudge = 1;
+            if (!s->nudge_ticks) s->nudge_ticks = 1;
+        } else os_toast(s, u, "No note here");
+    }
+    if (in->shift && input_down(in, IN_B3)) s->step_rows8 = !s->step_rows8; // 8 rows or 16
     // B1: the selected row's note at Now: <Insert> it, or where there is one, <Delete> it (all, if several).
     if (input_down(in, IN_B1) && !in->shift) {
         int note, tune, vel, found = 0;
@@ -420,8 +511,10 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *in) {
     if (moved) audition(s);
 
     // ---- Drawing ----
-    lcd_text(u, 9, KEY_ROW, "<<Page");
-    lcd_text(u, 18, KEY_ROW, "Page>>");
+    lcd_text(u, 9, KEY_ROW, in->shift ? "<Nudge>" : "<<Page");
+    lcd_text(u, 18, KEY_ROW, in->shift ? (s->step_rows8 ? "<16 Pads>" : "<8 Pads>") : "Page>>");
+    // 8 rows: twice as tall, the half the selected row is in.
+    int rows = s->step_rows8 ? 8 : G_ROWS, rh = G_ROWS * G_H / rows, vtop = row / rows * rows;
     pthread_mutex_lock(&sq->lock);
     int bar = seq_bar_ticks(q), beat = seq_beat_ticks(q);
     // Playing: the page the play position is on, turning as it goes, and a line where it is.
@@ -454,7 +547,7 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *in) {
     hline(u, 0, 44, UI_W, 0);
     // The ruler: the bar's number where one starts, the beat's where a beat does; Now's step dark.
     lcd_small_text(u, 4, 47, mode == G_MIDI ? "Note" : mode == G_PADS ? "Sound" : "Level", LCD_FG);
-    int cx = G_X + (int)(s->step_tick - start) * G_W / step, ry = G_Y + row * G_H;
+    int cx = G_X + (int)(s->step_tick - start) * G_W / step, ry = G_Y + (row - vtop) * rh;
     uint32_t now_col = start + (s->step_tick - start) / (uint32_t)step * (uint32_t)step;
     if (now_here) lcd_fill(u, cx + 1, 45, G_W - 1, G_Y - 46, LCD_FG);
     for (int c = 0; c < G_COLS; c++) {
@@ -479,8 +572,8 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *in) {
                 for (int xx = x + 1 + (y / 2 & 1); xx < x + G_W; xx += 2) lcd_fill(u, xx, y, 1, 1, LCD_FG);
     }
     // The rows' names: the pad and its sound; the level; the note.
-    for (int r = 0; r < G_ROWS; r++) {
-        int y = G_Y + r * G_H, slot = s->bank * 16 + r, sel = r == row, note, tune, v;
+    for (int r = vtop; r < vtop + rows; r++) {
+        int y = G_Y + (r - vtop) * rh, slot = s->bank * 16 + r, sel = r == row, note, tune, v;
         row_key(s, mode, r, &note, &tune, &v);
         if (mode == G_MIDI) {
             char nn[8];
@@ -489,34 +582,34 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *in) {
         } else if (mode == G_TUNE) snprintf(line, sizeof line, "%c%02d %+d", 'A' + note / 16, note % 16 + 1, tune);
         else if (mode == G_VEL) snprintf(line, sizeof line, "%c%02d v%d", 'A' + note / 16, note % 16 + 1, v);
         else snprintf(line, sizeof line, "%c%02d %.6s", 'A' + slot / 16, slot % 16 + 1, s->pads[slot].s ? s->pads[slot].name : "");
-        if (sel) lcd_fill(u, 0, y, G_X - 1, G_H - 1, LCD_FG);
-        lcd_small_text(u, 2, y + 2, line, sel ? LCD_BG : LCD_FG);
-        if (r < G_ROWS - 1) hline(u, 0, y + G_H - 1, G_X - 1, 1);
+        if (sel) lcd_fill(u, 0, y, G_X - 1, rh - 1, LCD_FG);
+        lcd_small_text(u, 2, y + (rh - 7) / 2, line, sel ? LCD_BG : LCD_FG);
+        if (r < vtop + rows - 1) hline(u, 0, y + rh - 1, G_X - 1, 1);
     }
     if (mode == G_MIDI) { // more above, more below: arrows by the names
         if (s->step_mtop > 0) lcd_small_text(u, G_X - 8, G_Y + 2, "^", s->step_mnote == s->step_mtop ? LCD_BG : LCD_FG);
-        if (s->step_mtop < 112) lcd_small_text(u, G_X - 8, G_Y + 15 * G_H + 2, "v", s->step_mnote == s->step_mtop + 15 ? LCD_BG : LCD_FG);
+        if (s->step_mtop < 112) lcd_small_text(u, G_X - 8, G_Y + (rows - 1) * rh + 2, "v", s->step_mnote == s->step_mtop + 15 ? LCD_BG : LCD_FG);
     }
     // The notes: a diamond, or a music note where several share the row and the moment.
     for (int i = 0; i < k->count; i++) {
         const struct seq_note *nt = &k->notes[i];
         if (nt->tick < start || nt->tick >= start + (uint32_t)page) continue;
         int r = note_row(s, mode, nt->note, nt->tune, nt->vel), first = 1, many = 0;
-        if (r < 0) continue;
+        if (r < vtop || r >= vtop + rows) continue;
         for (int j = 0; j < k->count; j++) {
             if (j == i || k->notes[j].tick != nt->tick || note_row(s, mode, k->notes[j].note, k->notes[j].tune, k->notes[j].vel) != r) continue;
             many = 1;
             if (j < i) first = 0;
         }
         if (!first) continue; // drawn once
-        int x = G_X + (int)(nt->tick - start) * G_W / step + 3, y = G_Y + r * G_H + 1;
+        int x = G_X + (int)(nt->tick - start) * G_W / step + 3, y = G_Y + (r - vtop) * rh + (rh - 9) / 2;
         if (many) quaver(u, x, y);
         else diamond(u, x, y, nt->vel < 64);
     }
     // The selected row's cell under Now: a box.
     if (now_here) {
-        hline(u, cx + 1, ry, G_W - 1, 0), hline(u, cx + 1, ry + G_H - 1, G_W - 1, 0);
-        for (int i = 0; i < 2; i++) vline(u, cx + 1 + i, ry, G_H, 0), vline(u, cx + G_W - 1 - i, ry, G_H, 0);
+        hline(u, cx + 1, ry, G_W - 1, 0), hline(u, cx + 1, ry + rh - 1, G_W - 1, 0);
+        for (int i = 0; i < 2; i++) vline(u, cx + 1 + i, ry, rh, 0), vline(u, cx + G_W - 1 - i, ry, rh, 0);
     }
     // The play position: a line down the steps, a marker on the ruler.
     if (playing) {
@@ -527,5 +620,11 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     pthread_mutex_unlock(&sq->lock);
     hline(u, 0, G_Y + G_ROWS * G_H, UI_W, 0);
+    if (s->grid_nudge) {
+        nudge_draw(s, u);
+        lcd_fill(u, 0, 0, UI_W, CELL_H + 4, LCD_BG); // its own keys
+        lcd_text(u, 0, KEY_ROW, "<Cancel>");
+        lcd_text(u, 18, KEY_ROW, "<Do it>");
+    }
     if (playing || sq->mode != SEQ_STOPPED) ui_wake(u, 40); // the play line and the page keep moving
 }

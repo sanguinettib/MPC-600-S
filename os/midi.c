@@ -40,9 +40,10 @@ static void back(struct os *s, struct ui *u, int to) {
 
 // ---- MIDI Settings ----
 
-enum { M_EXT, M_USB, M_BASE, M_RECV, M_SYNC, M_SYNCIN, M_LOCAL, M_THRU, M_SUS, M_FOOT, M_FCHN, M_FCC, M_FPOL,
+enum { M_EXT, M_USB, M_BASE, M_RECV, M_SYNC, M_SYNCIN, M_TEMPO, M_MBPM, M_LOCAL, M_THRU, M_SUS, M_FOOT, M_FCHN, M_FCC, M_FPOL,
        M_FIELDS }; // Mixer CC: on the CC page
 static const char *const M_LABELS[M_FIELDS] = {"Ext MIDI:", "USB MIDI:", "Base Chn:", "Receive Chn:", "Sync:", "  Sync In:",
+                                               "Tempo Source:", "  Master BPM:",
                                                "Local Mode:", "Soft Thru:", "Sustain:", "  Footswitch:", "  Foot Chn:",
                                                "  Foot CC:", "  Polarity:"};
 #define M_ROWS 10 // rows 3-12 for the fields; row 13 shows what the pedal last sent
@@ -50,7 +51,9 @@ static const char *const M_LABELS[M_FIELDS] = {"Ext MIDI:", "USB MIDI:", "Base C
 static int m_fields(const struct os *s, int *out) {
     int n = 0;
     for (int f = 0; f < M_FIELDS; f++)
-        if ((f < M_FOOT || s->midi.sustain == SUS_FOOT) && (f != M_SYNCIN || s->midi.sync == SYNC_RECEIVE)) out[n++] = f;
+        if ((f < M_FOOT || s->midi.sustain == SUS_FOOT) && (f != M_SYNCIN || s->midi.sync == SYNC_RECEIVE) &&
+            (f != M_MBPM || s->seq.tempo_master))
+            out[n++] = f;
     return n;
 }
 
@@ -58,8 +61,15 @@ static int clampi(int v, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-static void m_change(struct midi_settings *m, int f, int d) {
+static void m_change(struct os *s, int f, int d) {
+    struct midi_settings *m = &s->midi;
     switch (f) {
+    case M_TEMPO: s->seq.tempo_master = d > 0; break; // SEQUENCE, MASTER
+    case M_MBPM: // live: the sequence follows it as it plays
+        pthread_mutex_lock(&s->seq.lock);
+        s->seq.master10 = clampi(s->seq.master10 + d * 10, 300, 3000);
+        pthread_mutex_unlock(&s->seq.lock);
+        break;
     case M_EXT: m->ext = d > 0; break;
     case M_USB: m->usb = d > 0; break;
     case M_SYNCIN: m->sync_in = d > 0 ? MIDI_PORT_USB : MIDI_PORT_EXT; break;
@@ -76,10 +86,13 @@ static void m_change(struct midi_settings *m, int f, int d) {
     }
 }
 
-static void m_value(const struct midi_settings *m, int f, char *b, size_t n) {
+static void m_value(const struct os *s, int f, char *b, size_t n) {
+    const struct midi_settings *m = &s->midi;
     static const char *const sync[] = {"OFF", "SEND", "RECEIVE"}, *const sus[] = {"NORMAL", "TO DURATION", "FOOTSWITCH"};
     switch (f) {
     case M_EXT: snprintf(b, n, " %s ", m->ext ? "ON" : "OFF"); break;
+    case M_TEMPO: snprintf(b, n, " %s ", s->seq.tempo_master ? "MASTER" : "SEQUENCE"); break;
+    case M_MBPM: snprintf(b, n, " %d.%d ", s->seq.master10 / 10, s->seq.master10 % 10); break;
     case M_USB: snprintf(b, n, " %s ", m->usb ? "ON" : "OFF"); break;
     case M_SYNCIN: snprintf(b, n, " %s ", m->sync_in == MIDI_PORT_USB ? "USB" : "EXT"); break;
     case M_BASE: snprintf(b, n, " %d ", m->base); break;
@@ -129,7 +142,7 @@ void midi_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     s->cursor_midi = os_cursor_step(s, in, s->cursor_midi, n);
     int d = os_wheel_value(s, in) + input_down(in, IN_PLUS) - input_down(in, IN_MINUS);
-    if (d) m_change(&s->midi, list[s->cursor_midi], d);
+    if (d) m_change(s, list[s->cursor_midi], d);
     n = m_fields(s, list);
     if (s->cursor_midi >= n) s->cursor_midi = n - 1;
 
@@ -147,7 +160,7 @@ void midi_frame(struct os *s, struct ui *u, const struct input *in) {
         char v[24];
         int row = 3 + i - top;
         lcd_text(u, 0, row, M_LABELS[list[i]]);
-        m_value(&s->midi, list[i], v, sizeof v);
+        m_value(s, list[i], v, sizeof v);
         if (i == s->cursor_midi) lcd_inverse(u, 13, row, v);
         else lcd_text(u, 13, row, v);
     }

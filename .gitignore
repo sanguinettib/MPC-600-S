@@ -2,3 +2,5 @@ build/
 bin/
 os/local.mk
 .DS_Store
+tools/asr/roms/
+__pycache__/

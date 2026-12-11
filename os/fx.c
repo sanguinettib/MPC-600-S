@@ -1,4 +1,5 @@
 #include "fx.h"
+#include "asr.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,9 +18,9 @@ static const struct {
     const char *name, *shortname;
     const char *param[3];
     int def[3], fmt[3];
-} INFO[FX_COUNT] = {
+} INFO[FX_OURS] = {
     [FX_OFF] = {"---", "", {"", "", ""}, {0, 0, 0}, {V_NUM, V_NUM, V_NUM}},
-    [FX_ASR_HALL] = {"ASR HALL", "Hall", {"Decay", "Tone", "Mix"}, {80, 70, 30}, {V_NUM, V_NUM, V_NUM}},
+    [FX_MPC_HALL] = {"MPC HALL", "Hall", {"Decay", "Tone", "Mix"}, {80, 70, 30}, {V_NUM, V_NUM, V_NUM}},
     [FX_ROOM] = {"ROOM", "Room", {"Decay", "Tone", "Mix"}, {60, 80, 35}, {V_NUM, V_NUM, V_NUM}},
     [FX_PLATE] = {"PLATE", "Plate", {"Decay", "Tone", "Mix"}, {70, 90, 35}, {V_NUM, V_NUM, V_NUM}},
     [FX_SPRING] = {"SPRING", "Spring", {"Decay", "Tone", "Mix"}, {70, 70, 40}, {V_NUM, V_NUM, V_NUM}},
@@ -71,15 +72,15 @@ static const struct {
 };
 
 // The order the lists scroll in, a category at a time.
-static const int ORDER[FX_COUNT - 1] = {
-    FX_ASR_HALL, FX_ROOM, FX_PLATE, FX_SPRING, FX_SNARE, FX_GATED,
+static const int ORDER[FX_OURS - 1] = {
+    FX_MPC_HALL, FX_ROOM, FX_PLATE, FX_SPRING, FX_SNARE, FX_GATED,
     FX_EQ3, FX_PARAM_EQ, FX_EQ_KICK, FX_EQ_SNARE, FX_EQ_HAT, FX_EQ_CLAP, FX_EQ_TOM, FX_EQ_808,
     FX_DUB, FX_DDL, FX_TAPE, FX_ANALOG, FX_PINGPONG, FX_SLAP,
     FX_JUNO, FX_UNIVIBE, FX_DP4, FX_MXR_PH, FX_SMALLSTONE, FX_FLANGER, FX_RHODES, FX_WAH, FX_AUTOWAH, FX_MFC42, FX_STEREO,
     FX_KLON, FX_OD1, FX_DS1, FX_FUZZ, FX_DYNACOMP, FX_CS3, FX_VINYL, FX_GATE,
     FX_BASSMAN, FX_AC30, FX_JTM45, FX_DC30, FX_JC, FX_B15, FX_SPEAKER, FX_FENDER_EQ,
 };
-static const int CAT_START[FX_CATS + 1] = {0, 6, 14, 20, 31, 39, FX_COUNT - 1};
+static const int CAT_START[FX_CATS + 1] = {0, 6, 14, 20, 31, 39, FX_OURS - 1};
 
 static const char *const CABS[4] = {"1x12 OPEN", "2x12 BLUE", "4x10 TWD", "4x12 GB"};
 static int cab_of(int v) {
@@ -93,7 +94,7 @@ const char *fx_cat_name(int c) {
 }
 
 static int position(int type) { // in ORDER, or -1 for FX_OFF
-    for (int i = 0; i < FX_COUNT - 1; i++)
+    for (int i = 0; i < FX_OURS - 1; i++)
         if (ORDER[i] == type) return i;
     return -1;
 }
@@ -110,26 +111,87 @@ int fx_cat_first(int c) {
 }
 
 int fx_step(int type, int d, int cat) {
-    int lo = cat >= 0 ? CAT_START[cat] : -1, hi = cat >= 0 ? CAT_START[cat + 1] - 1 : FX_COUNT - 2;
+    int lo = cat >= 0 ? CAT_START[cat] : -1, hi = cat >= 0 ? CAT_START[cat + 1] - 1 : FX_OURS - 2;
     int at = position(type) + d;
     at = at < lo ? lo : at > hi ? hi : at;
     return at < 0 ? FX_OFF : ORDER[at];
 }
 
+// CLASSIC's lists: ours in ORDER, then the ASR-10 effects. cat -1 is all of them, FX_CATS the
+// ASR-10 ones only, any other one of ours.
+int fx_step_classic(int type, int d, int cat) {
+    if (cat >= 0 && cat < FX_CATS) return fx_step(type, d, cat);
+    int ours = FX_OURS - 1, n = ours + ASR_COUNT;
+    int at = type >= FX_OURS && type < FX_OURS + ASR_COUNT ? ours + type - FX_OURS : position(type);
+    int lo = cat == FX_CATS ? ours : -1;
+    at += d;
+    at = at < lo ? lo : at > n - 1 ? n - 1 : at;
+    return at < 0 ? FX_OFF : at < ours ? ORDER[at] : FX_OURS + at - ours;
+}
+
+int fx_cat_classic(int type) {
+    return type >= FX_OURS && type < FX_OURS + ASR_COUNT ? FX_CATS : fx_cat_of(type);
+}
+
+static const struct asr_fx *asr_of(int type) {
+    return type >= FX_OURS && type < FX_COUNT && type - FX_OURS < ASR_COUNT ? &ASR_FX[type - FX_OURS] : 0;
+}
+
 const char *fx_name(int type) {
-    return type >= 0 && type < FX_COUNT ? INFO[type].name : "---";
+    const struct asr_fx *a = asr_of(type);
+    return a ? a->name : type >= 0 && type < FX_OURS ? INFO[type].name : "---";
 }
 
 const char *fx_short(int type) {
-    return type >= 0 && type < FX_COUNT ? INFO[type].shortname : "";
+    const struct asr_fx *a = asr_of(type);
+    return a ? a->name : type >= 0 && type < FX_OURS ? INFO[type].shortname : "";
 }
 
 const char *fx_param_name(int type, int i) {
-    return type > 0 && type < FX_COUNT && i >= 0 && i < 3 ? INFO[type].param[i] : "";
+    const struct asr_fx *a = asr_of(type);
+    if (a) return i >= 0 && i < a->nparams ? a->param[i].name : "";
+    return type > 0 && type < FX_OURS && i >= 0 && i < 3 ? INFO[type].param[i] : "";
 }
 
 int fx_param_default(int type, int i) {
-    return type > 0 && type < FX_COUNT && i >= 0 && i < 3 ? INFO[type].def[i] : 0;
+    const struct asr_fx *a = asr_of(type);
+    if (a) return i >= 0 && i < a->nparams ? a->param[i].def : 0;
+    return type > 0 && type < FX_OURS && i >= 0 && i < 3 ? INFO[type].def[i] : 0;
+}
+
+int fx_param_lo(int type, int i) {
+    const struct asr_fx *a = asr_of(type);
+    return a && i >= 0 && i < a->nparams ? a->param[i].lo : 0;
+}
+
+int fx_param_hi(int type, int i) {
+    const struct asr_fx *a = asr_of(type);
+    return a ? (i >= 0 && i < a->nparams ? a->param[i].hi : 0) : 127;
+}
+
+int fx_param_clamp(int type, int i, int v) {
+    int lo = fx_param_lo(type, i), hi = fx_param_hi(type, i);
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+int fx_param_from127(int type, int i, int v) {
+    int lo = fx_param_lo(type, i), hi = fx_param_hi(type, i);
+    v = v < 0 ? 0 : v > 127 ? 127 : v;
+    return lo + ((hi - lo) * v * 2 + 127) / 254;
+}
+
+int fx_param_to127(int type, int i, int v) {
+    int lo = fx_param_lo(type, i), hi = fx_param_hi(type, i);
+    if (hi <= lo) return 0;
+    v = v < lo ? lo : v > hi ? hi : v;
+    return ((v - lo) * 127 * 2 + (hi - lo)) / ((hi - lo) * 2);
+}
+
+void fx_asr_variation(int type, int var, int *p) {
+    const struct asr_fx *a = asr_of(type);
+    if (!a || var < 0 || var >= a->nvars) return;
+    for (int i = 1; i < a->nparams; i++) p[i] = a->var[var][i];
+    p[0] = var;
 }
 
 static int haas_ms(int v) { // STEREO ENHANCER's Time: 1 to 35 ms, where one sound is heard wide, not as an echo
@@ -157,7 +219,11 @@ static float delay_samples(int v, double bpm) {
 
 void fx_param_text(int type, int i, int v, double bpm, char *b, size_t n) {
     (void)bpm;
-    if (type <= 0 || type >= FX_COUNT || i < 0 || i > 2) {
+    if (asr_of(type)) {
+        asr_param_text(asr_of(type), i, v, b, (int)n);
+        return;
+    }
+    if (type <= 0 || type >= FX_OURS || i < 0 || i > 2) {
         snprintf(b, n, "--");
         return;
     }
@@ -291,6 +357,14 @@ struct fx_state {
     int hold, inited;
     int laid; // how much of mem the effect's lines are laid over (the rest was never written)
     unsigned rnd;
+    // An ASR-10 effect: the chip, its delay memory, and the rate converter to and from its rate
+    struct esp esp;
+    int16_t dram[ASR_DRAM];
+    int asr_p[FX_PARAMS], asr_send, asr_set;      // the values last set into its registers
+    int asr_in;                                   // our sound in on BUS1 (0), BUS2 (1) or both (2)
+    float xl[16], xr[16], yl[16], yr[16];          // the input and its output, at their rates
+    long long n_in, m_out;                         // samples in at 44.1 kHz; frames run at its rate
+    float lp_in[2][2][2], lp_out[2][2][2];         // anti-alias and anti-image filters, 2 stages a side
 };
 
 struct fx *fx_new(void) {
@@ -304,6 +378,7 @@ struct fx *fx_new(void) {
     f->bpm = 120;
     f->st->laid = (int)(sizeof f->st->mem / sizeof f->st->mem[0]);
     fx_reset(f); // touches the buffers now, so the audio thread never waits for memory
+    memset(f->st->dram, 0, sizeof f->st->dram); // an ASR-10 effect's too
     return f;
 }
 
@@ -320,11 +395,19 @@ void fx_reset(struct fx *f) {
     s->ph = s->ph2 = 0, s->env = s->env2 = 0, s->gain = 1, s->smooth = 0, s->hold = 0, s->inited = 0, s->rnd = 12345;
     memset(s->mem, 0, (size_t)s->laid * sizeof s->mem[0]); // only what the last effect used: this runs on the audio thread
     s->laid = 0;
+    const struct asr_fx *a = asr_of(f->type);
+    if (a) {
+        memset(s->dram, 0, sizeof s->dram);
+        esp_load(&s->esp, a->image, s->dram);
+        s->asr_set = 0, s->n_in = 0, s->m_out = 0;
+        memset(s->xl, 0, sizeof s->xl), memset(s->xr, 0, sizeof s->xr), memset(s->yl, 0, sizeof s->yl), memset(s->yr, 0, sizeof s->yr);
+        memset(s->lp_in, 0, sizeof s->lp_in), memset(s->lp_out, 0, sizeof s->lp_out);
+    }
 }
 
 void fx_set(struct fx *f, int type) {
-    f->type = type > 0 && type < FX_COUNT ? type : FX_OFF;
-    for (int i = 0; i < 3; i++) f->p[i] = INFO[f->type].def[i];
+    f->type = fx_known(type) ? type : FX_OFF;
+    for (int i = 0; i < FX_PARAMS; i++) f->p[i] = fx_param_default(f->type, i);
     fx_reset(f);
 }
 
@@ -349,7 +432,7 @@ static const int APL[4] = {556, 441, 341, 225};
 static float rt60(int type, int decay) {
     float lo, hi;
     switch (type) {
-    case FX_ASR_HALL: lo = 1.2f, hi = 6.0f; break;
+    case FX_MPC_HALL: lo = 1.2f, hi = 6.0f; break;
     case FX_ROOM: lo = 0.3f, hi = 1.8f; break;
     case FX_PLATE: lo = 0.8f, hi = 5.0f; break;
     case FX_SPRING: lo = 1.0f, hi = 4.0f; break;
@@ -359,7 +442,7 @@ static float rt60(int type, int decay) {
     return lo * powf(hi / lo, k01(decay));
 }
 
-// ASR HALL, ROOM, GATED: a Freeverb tank, scaled. The ASR's is long, dark and a little
+// MPC HALL, ROOM, GATED: a Freeverb tank, scaled. The ASR's is long, dark and a little
 // grainy (its output rounded to 12 bits, as the ASR-10's own effects were coarse; outside the
 // loop, so the tail still dies away). Each comb's feedback is set from its length so the whole
 // tank falls 60 dB in the Decay time.
@@ -1156,7 +1239,7 @@ static void vinyl(struct fx *f, float *buf, int frames) {
 static float dry_gain(const struct fx *f) {
     float mix = k01(f->p[2]);
     switch (f->type) {
-    case FX_ASR_HALL: case FX_ROOM: case FX_PLATE: case FX_SPRING: case FX_SNARE: case FX_GATED: case FX_JUNO:
+    case FX_MPC_HALL: case FX_ROOM: case FX_PLATE: case FX_SPRING: case FX_SNARE: case FX_GATED: case FX_JUNO:
         return 1 - mix * 0.5f;
     case FX_DUB: case FX_DDL: case FX_TAPE: case FX_ANALOG: case FX_PINGPONG: case FX_SLAP: return 1;
     case FX_DP4: return 0.5f;
@@ -1168,7 +1251,96 @@ static float dry_gain(const struct fx *f) {
     }
 }
 
+// ---- The ASR-10 effects ----
+//
+// The converted ESP program runs a frame at the ASR-10's rate (29762 Hz for most; 44100 for its
+// 44KHZ effects). Going down to that rate and back up: a 13 kHz low-pass first (nothing above its
+// half rate folds back), cubic interpolation between the two rates, the same low-pass after (no
+// images), about 0.2 ms in all.
+
+static const float ASR_LP[2][5] = { // b0 b1 b2 a1 a2: 4th-order Butterworth, 13 kHz at 44.1 kHz
+    {0.338453368f, 0.676906735f, 0.338453368f, 0.294235378f, 0.059578092f},
+    {0.467117788f, 0.934235576f, 0.467117788f, 0.406090150f, 0.462381002f},
+};
+
+static float asr_lp(float (*z)[2], float x) { // z[stage][2]: transposed direct form II
+    for (int k = 0; k < 2; k++) {
+        const float *c = ASR_LP[k];
+        float y = c[0] * x + z[k][0];
+        z[k][0] = c[1] * x - c[3] * y + z[k][1];
+        z[k][1] = c[2] * x - c[4] * y;
+        x = y;
+    }
+    return x;
+}
+
+static float cubic(const float *r, long long at, float t) { // r: a ring of 16, between at and at + 1
+    float p0 = r[(at - 1) & 15], p1 = r[at & 15], p2 = r[(at + 1) & 15], p3 = r[(at + 2) & 15];
+    return p1 + 0.5f * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+}
+
+static int16_t to16(float x) {
+    float v = x * 32768.0f;
+    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : lrintf(v));
+}
+
+static void asr_frame(struct fx_state *s, const struct asr_fx *a, float l, float r, float *ol, float *or_) {
+    int16_t il = to16(l), ir = to16(r), z = 0;
+    esp_in(&s->esp, 0, s->asr_in != 1 ? il : z); // BUS1 in: SER0
+    esp_in(&s->esp, 1, s->asr_in != 1 ? ir : z);
+    esp_in(&s->esp, 4, s->asr_in ? il : z); // BUS2 in: SER2
+    esp_in(&s->esp, 5, s->asr_in ? ir : z);
+    a->frame(&s->esp);
+    *ol = s->esp.ser[2] * (1.0f / 32768), *or_ = s->esp.ser[3] * (1.0f / 32768); // out: SER1
+}
+
+static void asr_run(struct fx *f, float *buf, int frames) {
+    struct fx_state *s = f->st;
+    const struct asr_fx *a = asr_of(f->type);
+    int np = a->nparams, changed = !s->asr_set || s->asr_send != f->send;
+    for (int i = 0; i < np && !changed; i++) changed = s->asr_p[i] != f->p[i];
+    if (changed) { // the controls into the program's registers, as the ASR-10's OS sets them
+        for (int i = 0; i < np; i++) s->asr_p[i] = f->p[i];
+        s->asr_send = f->send, s->asr_set = 1;
+        asr_apply(a, &s->esp, s->asr_p, f->send);
+        s->asr_in = a->in_param ? s->asr_p[a->in_param] : 0;
+    }
+    if (a->rate == 44100) { // its own rate: straight through
+        for (int i = 0; i < frames; i++) asr_frame(s, a, buf[2 * i], buf[2 * i + 1], &buf[2 * i], &buf[2 * i + 1]);
+        return;
+    }
+    const double R = 44100.0 / a->rate; // input samples a frame
+    for (int i = 0; i < frames; i++) {
+        long long n = s->n_in++;
+        s->xl[n & 15] = asr_lp(s->lp_in[0], buf[2 * i]), s->xr[n & 15] = asr_lp(s->lp_in[1], buf[2 * i + 1]);
+        for (;;) { // every frame whose input time has its four points in
+            double tm = s->m_out * R;
+            long long k = (long long)tm;
+            if (k + 2 > n) break;
+            float t = (float)(tm - k), ol, or_;
+            asr_frame(s, a, cubic(s->xl, k, t), cubic(s->xr, k, t), &ol, &or_);
+            s->yl[s->m_out & 15] = ol, s->yr[s->m_out & 15] = or_;
+            s->m_out++;
+        }
+        // this output sample, 8 input samples back, from the frames around it
+        double sm = (n - 8) / R;
+        float l = 0, r = 0;
+        if (sm >= 1) {
+            long long j = (long long)sm;
+            float t = (float)(sm - j);
+            l = cubic(s->yl, j, t), r = cubic(s->yr, j, t);
+        }
+        buf[2 * i] = asr_lp(s->lp_out[0], l), buf[2 * i + 1] = asr_lp(s->lp_out[1], r);
+    }
+}
+
 void fx_process_send(struct fx *f, float *buf, int frames) {
+    if (asr_of(f->type)) { // its dry part is switched off in the program
+        f->send = 1;
+        fx_process(f, buf, frames);
+        f->send = 0;
+        return;
+    }
     float dry[2048];
     for (int at = 0; at < frames; at += 1024) {
         int n = frames - at < 1024 ? frames - at : 1024;
@@ -1183,7 +1355,7 @@ void fx_process_send(struct fx *f, float *buf, int frames) {
 
 void fx_process(struct fx *f, float *buf, int frames) {
     switch (f->type) {
-    case FX_ASR_HALL: freeverb(f, buf, frames, 1.6f, 30, 1, 0); break;
+    case FX_MPC_HALL: freeverb(f, buf, frames, 1.6f, 30, 1, 0); break;
     case FX_ROOM: freeverb(f, buf, frames, 0.55f, 8, 0, 0); break;
     case FX_GATED: freeverb(f, buf, frames, 1.0f, 10, 0, 1); break;
     case FX_PLATE: plate(f, buf, frames, 0); break;
@@ -1217,7 +1389,9 @@ void fx_process(struct fx *f, float *buf, int frames) {
     case FX_DC30: dc30(f, buf, frames); break;
     case FX_MFC42: mfc42(f, buf, frames); break;
     case FX_B15: b15(f, buf, frames); break;
-    default: break;
+    default:
+        if (asr_of(f->type)) asr_run(f, buf, frames);
+        break;
     }
     int lost = 0;
     for (int i = 0; i < frames * 2; i++) // never let anything blow up the outputs
@@ -1234,7 +1408,7 @@ void fx_process(struct fx *f, float *buf, int frames) {
 double fx_tail_seconds(const struct fx *f) {
     float d = k01(f->p[0]), fb = k01(f->p[1]);
     switch (f->type) {
-    case FX_ASR_HALL: case FX_ROOM: case FX_PLATE: case FX_SNARE: return rt60(f->type, f->p[0]) + 0.1;
+    case FX_MPC_HALL: case FX_ROOM: case FX_PLATE: case FX_SNARE: return rt60(f->type, f->p[0]) + 0.1;
     case FX_SPRING: return 1 + 3 * d;
     case FX_GATED: return 0.2 + 0.6 * d;
     case FX_DUB: case FX_DDL: case FX_TAPE: case FX_ANALOG: case FX_PINGPONG: {
@@ -1244,7 +1418,7 @@ double fx_tail_seconds(const struct fx *f) {
         return s > 10 ? 10 : s;
     }
     case FX_SLAP: return 0.25;
-    default: return 0.05;
+    default: return asr_of(f->type) ? 8 : 0.05;
     }
 }
 
@@ -1273,7 +1447,7 @@ static struct fx *sync_slot(struct fx_chain *c, int i, double bpm) {
         fx_reset(f);
     }
     if (type == FX_OFF) return 0;
-    for (int k = 0; k < 3; k++) f->p[k] = atomic_load_explicit(&c->p[i][k], memory_order_relaxed);
+    for (int k = 0, np = fx_param_count(type); k < np; k++) f->p[k] = atomic_load_explicit(&c->p[i][k], memory_order_relaxed);
     f->bpm = bpm;
     return f;
 }
@@ -1309,6 +1483,9 @@ void fx_chain_process(struct fx_chain *c, float *buf, int frames) {
 }
 
 void fx_chain_buses(struct fx_chain *c, float *const *buses, float *out, int frames) {
+    struct fx_rack *r = c->rack;
+    int rack = r && atomic_load_explicit(&r->on, memory_order_relaxed);
+    if (rack) fx_rack_process(r, buses, out, frames); // the sends; the chain keeps only PAD
     int mode = atomic_load_explicit(&c->mode, memory_order_relaxed), on = atomic_load_explicit(&c->on, memory_order_relaxed);
     if (mode == FXM_INPUT) return;
     struct timespec t0;
@@ -1321,7 +1498,7 @@ void fx_chain_buses(struct fx_chain *c, float *const *buses, float *out, int fra
             if (f) fx_process(f, b, frames);
         }
         for (int i = 0; i < frames * 2; i++) out[i] += b[i];
-    } else if (on) { // each send through its own effect; tails ring on after the sends stop
+    } else if (on && !rack) { // each send through its own effect; tails ring on after the sends stop
         for (int s = 0; s < FX_SLOTS; s++) {
             struct fx *f = sync_slot(c, s, bpm);
             if (!f) continue;
@@ -1376,7 +1553,7 @@ void fx_instrument(struct fx_chain *c, float *buf, int frames) {
 // most drives, the Juno chorus, flanger, wahs, the speaker).
 int fx_insert_weight(int type) {
     if (type <= FX_OFF || type >= FX_COUNT) return 0;
-    if (fx_cat_of(type) == FXC_REVERB) return 4;
+    if (asr_of(type) || fx_cat_of(type) == FXC_REVERB) return 4;
     switch (type) {
     case FX_JTM45: case FX_UNIVIBE: case FX_AC30: case FX_DC30: case FX_BASSMAN: case FX_B15: case FX_AUTOWAH:
     case FX_DDL: case FX_PINGPONG: case FX_SLAP: case FX_VINYL: case FX_TAPE: case FX_SMALLSTONE: case FX_MXR_PH:
@@ -1389,7 +1566,7 @@ int fx_insert_weight(int type) {
 
 int fx_inserts_init(struct fx_inserts *ins) {
     for (int i = 0; i < FX_INSERTS; i++) {
-        atomic_init(&ins->track[i], 0), atomic_init(&ins->pos[i], 0), atomic_init(&ins->type[i], FX_OFF);
+        atomic_init(&ins->track[i], 0), atomic_init(&ins->pos[i], 0), atomic_init(&ins->type[i], FX_OFF), atomic_init(&ins->load[i], 0);
         for (int k = 0; k < 3; k++) atomic_init(&ins->p[i][k], 64);
         ins->slot[i] = fx_new();
         if (!ins->slot[i]) return -1;
@@ -1400,6 +1577,11 @@ int fx_inserts_init(struct fx_inserts *ins) {
 
 void fx_inserts_free(struct fx_inserts *ins) {
     for (int i = 0; i < FX_INSERTS; i++) fx_free(ins->slot[i]), ins->slot[i] = 0;
+}
+
+static double since(const struct timespec *t0, struct timespec *t1) {
+    clock_gettime(CLOCK_MONOTONIC, t1);
+    return (t1->tv_sec - t0->tv_sec) + (t1->tv_nsec - t0->tv_nsec) * 1e-9;
 }
 
 void fx_inserts_process(struct fx_inserts *ins, int track, float *buf, int frames) {
@@ -1418,8 +1600,87 @@ void fx_inserts_process(struct fx_inserts *ins, int track, float *buf, int frame
             int type = atomic_load_explicit(&ins->type[i], memory_order_relaxed);
             if (!f || type == FX_OFF) continue;
             if (f->type != type) fx_set(f, type);
-            for (int k = 0; k < 3; k++) f->p[k] = atomic_load_explicit(&ins->p[i][k], memory_order_relaxed);
+            for (int k = 0, np = fx_param_count(type); k < np; k++) f->p[k] = atomic_load_explicit(&ins->p[i][k], memory_order_relaxed);
             f->bpm = bpm;
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
             fx_process(f, buf, frames);
+            float load = (float)(since(&t0, &t1) / (frames / (double)SR)), was = atomic_load_explicit(&ins->load[i], memory_order_relaxed);
+            atomic_store_explicit(&ins->load[i], load > was ? load : was * 0.98f + load * 0.02f, memory_order_relaxed);
         }
+}
+
+// ---- The FX Rack ----
+
+int fx_rack_init(struct fx_rack *r) {
+    atomic_init(&r->on, 0), atomic_init(&r->bpm10, 1200);
+    for (int b = 0; b < RACK_BUSES; b++) {
+        atomic_init(&r->ret[b], 100);
+        for (int i = 0; i < RACK_BUS_SLOTS; i++) {
+            atomic_init(&r->type[b][i], FX_OFF), atomic_init(&r->load[b][i], 0);
+            for (int k = 0; k < RACK_PARAMS; k++) atomic_init(&r->p[b][i][k], 64);
+            if (!(r->slot[b][i] = fx_new())) return -1;
+        }
+    }
+    return 0;
+}
+
+void fx_rack_free(struct fx_rack *r) {
+    for (int b = 0; b < RACK_BUSES; b++)
+        for (int i = 0; i < RACK_BUS_SLOTS; i++) fx_free(r->slot[b][i]), r->slot[b][i] = 0;
+}
+
+void fx_rack_copy(struct fx_rack *to, const struct fx_rack *from) {
+    struct fx_rack *f = (struct fx_rack *)from;
+    atomic_store(&to->on, atomic_load(&f->on)), atomic_store(&to->bpm10, atomic_load(&f->bpm10));
+    for (int b = 0; b < RACK_BUSES; b++) {
+        atomic_store(&to->ret[b], atomic_load(&f->ret[b]));
+        for (int i = 0; i < RACK_BUS_SLOTS; i++) {
+            atomic_store(&to->type[b][i], atomic_load(&f->type[b][i]));
+            for (int k = 0; k < RACK_PARAMS; k++) atomic_store(&to->p[b][i][k], atomic_load(&f->p[b][i][k]));
+        }
+    }
+}
+
+int fx_is_asr(int type) {
+    return asr_of(type) != 0;
+}
+
+int fx_has_asr(void) {
+    return ASR_COUNT > 0;
+}
+
+int fx_known(int type) {
+    return type > FX_OFF && (type < FX_OURS || asr_of(type));
+}
+
+int fx_param_count(int type) {
+    const struct asr_fx *a = asr_of(type);
+    return a ? a->nparams : type > FX_OFF && type < FX_OURS ? 3 : 0;
+}
+
+void fx_rack_process(struct fx_rack *r, float *const *buses, float *out, int frames) {
+    double bpm = atomic_load_explicit(&r->bpm10, memory_order_relaxed) / 10.0, block = frames / (double)SR;
+    for (int b = 0; b < RACK_BUSES; b++) {
+        float *buf = buses[b];
+        int first = 1;
+        for (int i = 0; i < RACK_BUS_SLOTS; i++) {
+            struct fx *f = r->slot[b][i];
+            int type = atomic_load_explicit(&r->type[b][i], memory_order_relaxed);
+            if (!f) continue;
+            if (type != f->type) f->type = type, fx_reset(f);
+            if (type == FX_OFF) continue;
+            for (int k = 0, np = fx_param_count(type); k < np; k++) f->p[k] = atomic_load_explicit(&r->p[b][i][k], memory_order_relaxed);
+            f->bpm = bpm;
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            if (first) fx_process_send(f, buf, frames), first = 0;
+            else fx_process(f, buf, frames);
+            float load = (float)(since(&t0, &t1) / block), was = atomic_load_explicit(&r->load[b][i], memory_order_relaxed);
+            atomic_store_explicit(&r->load[b][i], load > was ? load : was * 0.98f + load * 0.02f, memory_order_relaxed);
+        }
+        if (first) continue; // an empty bus: its sends go nowhere
+        float g = atomic_load_explicit(&r->ret[b], memory_order_relaxed) / 100.0f;
+        for (int n = 0; n < frames * 2; n++) out[n] += buf[n] * g;
+    }
 }

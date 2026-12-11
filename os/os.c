@@ -143,7 +143,9 @@ static int wheel_turn_moves(const struct os *s, const struct input *in) {
 
 int os_wheel_moves(const struct os *s, const struct input *in) {
     if (in->encoder_press) return in->shift ? -1 : 1;
-    return wheel_turn_moves(s, in) ? in->encoder : 0;
+    // One field a frame: a fast turn's 2s and 3s (and turns piling up in a frame) speed values up
+    // but would skip fields.
+    return wheel_turn_moves(s, in) ? (in->encoder > 0) - (in->encoder < 0) : 0;
 }
 
 int os_wheel_value(const struct os *s, const struct input *in) {
@@ -1179,7 +1181,7 @@ static void sync_in(struct os *s, struct ui *u, int byte) {
     if (span <= 0) return;
     int tempo10 = (int)((double)s->clk_n / 24.0 * 60000.0 / (double)span * 10.0 + 0.5);
     pthread_mutex_lock(&s->seq.lock);
-    int *t = &s->seq.sequence[s->seq.current].tempo10;
+    int *t = seq_tempo_ref(&s->seq);
     if (tempo10 >= 300 && tempo10 <= 3000 && abs(tempo10 - *t) > 3) *t = tempo10;
     pthread_mutex_unlock(&s->seq.lock);
     s->clk_t0 = now, s->clk_n = 0;
@@ -1600,11 +1602,13 @@ void os_load_settings(struct os *s) {
             snprintf(s->home_dir, sizeof s->home_dir, "%s", line + strlen(SETTING_HOME));
         if (strncmp(line, SETTING_MIDI, strlen(SETTING_MIDI)) == 0) {
             struct midi_settings m = s->midi;
-            int n = sscanf(line + strlen(SETTING_MIDI), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+            int tsrc = 0, t10 = 1200;
+            int n = sscanf(line + strlen(SETTING_MIDI), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
                            &m.ext, &m.base, &m.recv, &m.sync, &m.local, &m.thru, &m.sustain, &m.foot, &m.mixer_cc,
                            &m.cc_target, &m.cc[0], &m.cc[1], &m.cc[2], &m.cc[3], &m.cc[4], &m.cc[5], &m.cc[6], &m.usb,
-                           &m.sync_in, &m.foot_chn, &m.foot_cc, &m.foot_pol, &m.fader_cc);
-            if (n == 17 || n == 19 || n == 22 || n == 23) s->midi = m; // 22: before the Fader CC
+                           &m.sync_in, &m.foot_chn, &m.foot_cc, &m.foot_pol, &m.fader_cc, &tsrc, &t10);
+            if (n == 17 || n == 19 || n == 22 || n == 23 || n == 25) s->midi = m; // 22: before the Fader CC; 23: before Tempo Source
+            if (n == 25) s->seq.tempo_master = tsrc == 1, s->seq.master10 = t10 >= 300 && t10 <= 3000 ? t10 : 1200;
             s->midi.fader_cc = s->midi.fader_cc < -1 || s->midi.fader_cc > 127 ? 0 : s->midi.fader_cc; // 17: before USB MIDI; 19: before the footswitch's own
             s->midi.foot = s->midi.foot < 0 || s->midi.foot >= FOOT_MODES ? FOOT_PLAY : s->midi.foot;
             s->midi.foot_chn = s->midi.foot_chn < 0 || s->midi.foot_chn > 16 ? 0 : s->midi.foot_chn;
@@ -1633,6 +1637,7 @@ void os_load_settings(struct os *s) {
         }
     }
     fclose(f);
+    rack_routing(s, s->fx_routing); // SIMPLE: the input chain kept to its three
 }
 
 // Written straight to the card: the MPC can lose power at any moment. To a file beside it that
@@ -1648,7 +1653,8 @@ static int save_settings(const struct os *s) {
     fprintf(f, "%s%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", SETTING_MIDI, m->ext, m->base, m->recv, m->sync, m->local, m->thru,
             m->sustain, m->foot, m->mixer_cc, m->cc_target);
     for (int c = 0; c < MCC_COUNT; c++) fprintf(f, ",%d", m->cc[c]);
-    fprintf(f, ",%d,%d,%d,%d,%d,%d", m->usb, m->sync_in, m->foot_chn, m->foot_cc, m->foot_pol, m->fader_cc);
+    fprintf(f, ",%d,%d,%d,%d,%d,%d,%d,%d", m->usb, m->sync_in, m->foot_chn, m->foot_cc, m->foot_pol, m->fader_cc,
+            s->seq.tempo_master, s->seq.master10);
     fprintf(f, "\n%s%d", SETTING_INPUT, s->input_src);
     char fx[1600];
     infx_save_line(s, fx, sizeof fx);
@@ -3039,7 +3045,7 @@ static void held_note_log(struct os *s, const struct input *in) {
     pthread_mutex_lock(&s->seq.lock);
     struct seq *sq = &s->seq;
     fprintf(f, "Sequencer mode %d, pos %.1f, abs %.1f, tempo %.1f, TC %d, track %d\n", sq->mode, sq->pos, sq->abs,
-            sq->sequence[sq->current].tempo10 / 10.0, sq->tc, sq->track + 1);
+            seq_tempo(sq) / 10.0, sq->tc, sq->track + 1);
     fprintf(f, "\nReleases waiting (%d): slot key, ticks from now\n", sq->npending);
     for (int i = 0; i < sq->npending && i < 200; i++)
         fprintf(f, "  %s slot %d key %d in %.1f\n", sq->pending[i].midi ? "MIDI" : "pad", sq->pending[i].note, sq->pending[i].key,
@@ -3123,8 +3129,9 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
         s->seq.audio_take = taking, s->seq.loop_after = after;
         pthread_mutex_unlock(&s->seq.lock);
     }
-    atomic_store_explicit(&s->fx.bpm10, s->seq.sequence[s->seq.current].tempo10, memory_order_relaxed); // synced delays
-    atomic_store_explicit(&s->ins.bpm10, s->seq.sequence[s->seq.current].tempo10, memory_order_relaxed); // and the inserts'
+    atomic_store_explicit(&s->fx.bpm10, seq_tempo(&s->seq), memory_order_relaxed); // synced delays
+    atomic_store_explicit(&s->ins.bpm10, seq_tempo(&s->seq), memory_order_relaxed); // and the inserts'
+    atomic_store_explicit(&s->rack.bpm10, seq_tempo(&s->seq), memory_order_relaxed); // and the Rack's
     infx_follow_input(s); // LINE/MIC set on a record page
     s->master_dirty = 0; // Master Effects go with a project (and Autoload), not the settings: a blank start has them off
     if (s->fx_save_at && now_ms(u) >= s->fx_save_at) { // the Input Effects chain, a moment after the last change
@@ -3220,7 +3227,7 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
         s->screen == OS_MASTER || s->screen == OS_SENDS || s->screen == OS_SONG || s->screen == OS_STEP ||
         s->screen == OS_WARP || s->screen == OS_PREFS || s->screen == OS_DISK || s->screen == OS_SEQCOPY ||
         s->screen == OS_ARPEDIT || s->screen == OS_MULTI || s->screen == OS_INSERT || s->screen == OS_COPYEV ||
-        s->screen == OS_COPYBARS || s->screen == OS_OUTS) {
+        s->screen == OS_COPYBARS || s->screen == OS_OUTS || s->screen == OS_RACK) {
         if (input_down(in, IN_MUTE) && !in->shift) mute_open(s); // the Track Mute page
         if (input_down(in, IN_MUTE) && in->shift) mute_unmute_all(s, u); // UNMUTE ALL
         if (input_down(in, IN_SAMPLE_REC) && in->shift) { // the main page: back a bar. Elsewhere: help
@@ -3232,7 +3239,8 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
             else print_open(s);
         }
         if (input_down(in, IN_KNOB_FX) && !in->shift) { // Input Effects
-            if (s->screen == OS_INFX) infx_cursor_effect(s); // pressed again: Effect #
+            if (s->screen == OS_INFX && s->fx_routing == ROUTE_RACK) infx_next_view(s); // again: the next view
+            else if (s->screen == OS_INFX) infx_cursor_effect(s); // pressed again: Effect #
             else infx_open(s);
         }
         if (input_down(in, IN_SEQ)) {
@@ -3342,7 +3350,12 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
     if (!s->seq.repeat)
         for (int i = 0; i < 16; i++) s->repeat_pad[i] = 0;
     handle_pads(s, u, in);
+    { // the Effects page (SIMPLE) and Print Effects, and their help: the ASR-10's look
+        int scr = s->screen == OS_HELP ? s->help_return : s->screen;
+        lcd_set_look(fx_has_asr() && !s->asr_look_off && ((scr == OS_INFX && s->fx_routing == ROUTE_RACK) || scr == OS_PRINT) ? LOOK_ASR : LOOK_MPC);
+    }
     ui_clear(u, LCD_BG);
+    lcd_backlight(u);
     if (s->usb_missing) { // USB chosen with no USB audio from a computer
         s->usb_missing = 0;
         toast(s, u, "USB audio not found");
@@ -3472,6 +3485,9 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
         break;
     case OS_INSERT:
         inserts_frame(s, u, in);
+        break;
+    case OS_RACK:
+        rack_frame(s, u, in);
         break;
     case OS_LEVELS:
         levels_frame(s, u, in);

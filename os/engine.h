@@ -26,6 +26,7 @@
 #define ENGINE_BANK_TAPS 320
 #define ENGINE_SENDS 9    // Track FX: each track's sends to the nine effects
 #define ENGINE_TRACKS 100 // track numbers as events carry them: 1 + the track, 0 none
+#define ENGINE_INS_PAD 1000 // an insert bus's key for a pad: ENGINE_INS_PAD + its slot (a track's key: 1 + it)
 #define ENGINE_OUTS 8     // USB individual outputs: eight mono channels, a stereo out using two
 // An output assignment: 0 the main mix only; 1-8 a mono output (the sound summed to one channel);
 // 9-15 a stereo output on two channels side by side, (a - 8) and (a - 7).
@@ -328,6 +329,7 @@ void engine_set_mod(struct engine *e, int value);  // 0..127
 int engine_update(struct engine *e, int pad, const struct pad_params *p);
 int engine_kill_all(struct engine *e);
 // The tracks (1 + their number) that have insert effects, up to ENGINE_INSERTS; the rest 0.
+// ENGINE_INS_PAD + a pad's slot: that pad's notes alone go through the inserts (per pad).
 int engine_set_inserts(struct engine *e, const int *tracks);
 // A MULTI instrument's key map for an S600 slot, in place `at` (0..ENGINE_KEYMAPS-1), or km
 // NULL for none. Copied: km can change at once. 0 when sent, -1 when it could not be.

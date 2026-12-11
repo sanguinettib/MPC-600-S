@@ -69,6 +69,7 @@ void seq_init(struct seq *s) {
     s->next = -1;
     seq_default_pad_notes();
     s->tc = TC_16;
+    s->master10 = 1200;
     s->rep_rate = REP_16;
     s->arp_oct = 1, s->arp_gate = 50;
     for (int u = 0; u < ARP_USER; u++) seq_arp_steps_clear(&s->arp_user[u]);
@@ -1017,7 +1018,7 @@ void seq_audio_block(void *ctx, struct engine *e, int frames) {
     }
     struct seq_sequence *q = &s->sequence[s->current];
     struct block b = {.e = e, .frames = frames, .late = s->missed > 0, .skipped = s->missed, .abs0 = s->abs};
-    b.tpf = q->tempo10 / 10.0 / 60.0 * SEQ_PPQ / ENGINE_RATE;
+    b.tpf = seq_tempo(s) / 10.0 / 60.0 * SEQ_PPQ / ENGINE_RATE;
     double span = (frames + s->missed) * b.tpf;
     s->missed = 0;
     int follow = s->sync_follow && s->sync_clocks > 0 && (s->mode == SEQ_PLAYING || s->mode == SEQ_RECORDING || s->mode == SEQ_OVERDUB);
@@ -1261,7 +1262,7 @@ int seq_record_hit_late(struct seq *s, int note, int tune, int vel, int late_us)
     // Where the hit was played: the panel's message waited late_us for the screen to read it,
     // and the sequence moved on meanwhile (at most SEQ_LATE_MAX_US is made good).
     late_us = late_us < 0 ? 0 : late_us > SEQ_LATE_MAX_US ? SEQ_LATE_MAX_US : late_us;
-    double back = late_us * 1e-6 * q->tempo10 / 10.0 / 60.0 * SEQ_PPQ;
+    double back = late_us * 1e-6 * seq_tempo(s) / 10.0 / 60.0 * SEQ_PPQ;
     double pos = s->pos - back, hit_abs = s->abs - back;
     int before_wrap = 0; // played at the end of the pass before: the sequence has looped back since
     if (back > 0 && (s->mode == SEQ_RECORDING || s->mode == SEQ_OVERDUB) && s->wrap_count > 0 && hit_abs < s->wrap_abs &&
@@ -1358,19 +1359,27 @@ static int by_tick(const void *a, const void *b) {
     return x->tick < y->tick ? -1 : x->tick > y->tick;
 }
 
+void seq_sort_track(struct seq_track *k) {
+    qsort(k->notes, (size_t)k->count, sizeof k->notes[0], by_tick);
+}
+
 int seq_move_existing(struct seq *s, int track, uint32_t from, uint32_t to, const unsigned char *notes) {
     int moved = 0;
     pthread_mutex_lock(&s->lock);
     struct seq_sequence *q = &s->sequence[s->current];
-    struct seq_track *k = &q->track[track];
     int length = seq_length(q);
-    for (int i = 0; i < k->count; i++) {
-        struct seq_note *n = &k->notes[i];
-        if (n->tick < from || n->tick >= to || (notes && !notes[n->note])) continue;
-        n->tick = seq_correct(s, n->tick, length);
-        moved++;
+    for (int t = track < 0 ? 0 : track; t < (track < 0 ? SEQ_TRACKS : track + 1); t++) { // track -1: all of them
+        struct seq_track *k = &q->track[t];
+        int here = 0;
+        for (int i = 0; i < k->count; i++) {
+            struct seq_note *n = &k->notes[i];
+            if (n->tick < from || n->tick >= to || (notes && !notes[n->note])) continue;
+            n->tick = seq_correct(s, n->tick, length);
+            here++;
+        }
+        if (here) qsort(k->notes, (size_t)k->count, sizeof k->notes[0], by_tick);
+        moved += here;
     }
-    if (moved) qsort(k->notes, (size_t)k->count, sizeof k->notes[0], by_tick);
     pthread_mutex_unlock(&s->lock);
     return moved;
 }
@@ -1581,9 +1590,17 @@ int seq_erase_range(struct seq *s, int sequence, int track, uint32_t from, uint3
     return erased;
 }
 
+int seq_tempo(const struct seq *s) {
+    return s->tempo_master ? s->master10 : s->sequence[s->current].tempo10;
+}
+
+int *seq_tempo_ref(struct seq *s) {
+    return s->tempo_master ? &s->master10 : &s->sequence[s->current].tempo10;
+}
+
 void seq_sync_tempo_tap(struct seq *s, int tempo10) {
     pthread_mutex_lock(&s->lock);
-    s->sequence[s->current].tempo10 = tempo10 < 300 ? 300 : tempo10 > 3000 ? 3000 : tempo10;
+    *seq_tempo_ref(s) = tempo10 < 300 ? 300 : tempo10 > 3000 ? 3000 : tempo10;
     pthread_mutex_unlock(&s->lock);
 }
 

@@ -68,7 +68,7 @@ static const struct field MAIN_FIELDS[] = {
 #define MAIN_TRACK_FIELD 6
 #define MAIN_PGM_FIELD 11
 static const struct label MAIN_LABELS[] = {
-    {3, 0, "Seq:"}, {4, 0, "BPM:"}, {4, 10, "(SEQ)"}, {4, 16, "Bars:"}, {5, 0, "Sig:"}, {5, 6, "/"},
+    {3, 0, "Seq:"}, {4, 0, "BPM:"}, {4, 16, "Bars:"}, {5, 0, "Sig:"}, {5, 6, "/"},
     {5, 10, "Loop:"}, {7, 0, "Trk:"}, {8, 0, "Type:"}, {8, 12, "On:"}, {9, 0, "Chn:"}, {9, 8, "Vel%:"},
     {9, 17, "Pgm:"},
 };
@@ -199,7 +199,7 @@ static void value(struct os *s, int id, char *b, size_t n) {
     case F_SEQ:
         snprintf(b, n, "%2d-%.16s", s->seq.current + 1, seq_used(q) ? q->name : "(unused)");
         break;
-    case F_BPM: snprintf(b, n, "%3d.%d", q->tempo10 / 10, q->tempo10 % 10); break;
+    case F_BPM: snprintf(b, n, "%3d.%d", seq_tempo(&s->seq) / 10, seq_tempo(&s->seq) % 10); break;
     case F_SIG_NUM: snprintf(b, n, "%2d", q->sig_num); break;
     case F_SIG_DEN: snprintf(b, n, "%2d", q->sig_den); break;
     case F_BARS: snprintf(b, n, "%3d", q->bars); break;
@@ -240,7 +240,10 @@ static void value(struct os *s, int id, char *b, size_t n) {
     case F_TC_SWING: snprintf(b, n, "%d", s->seq.swing); break;
     case F_TC_SHIFT: snprintf(b, n, "%s", s->seq.shift_later ? "LATER" : "EARLIER"); break;
     case F_TC_AMOUNT: snprintf(b, n, "%2d", s->seq.shift_ticks); break;
-    case F_TC_TRACK: track_label(&q->track[s->tc_track], s->tc_track, b, n); break;
+    case F_TC_TRACK: // -1 is every track
+        if (s->tc_track < 0) snprintf(b, n, " 0-ALL TRACKS");
+        else track_label(&q->track[s->tc_track], s->tc_track, b, n);
+        break;
     case F_FROM_BAR: case F_FROM_BEAT: case F_FROM_TICK:
     case F_TO_BAR: case F_TO_BEAT: case F_TO_TICK: {
         int from = id <= F_FROM_TICK;
@@ -271,7 +274,7 @@ static void value(struct os *s, int id, char *b, size_t n) {
     case F_CTYPE: snprintf(b, n, "%s", s->seq.count_wait ? "WAIT KEY" : "COUNT IN"); break;
     case F_CBARS: snprintf(b, n, "%d", s->seq.count_bars); break;
     case F_TC_NOTES:
-        notes_label(s->tc_notes, s->tc_count, q->track[s->tc_track].type == TRACK_MIDI, b, n);
+        notes_label(s->tc_notes, s->tc_count, s->tc_track >= 0 && q->track[s->tc_track].type == TRACK_MIDI, b, n);
         break;
     case F_E_SEQ: {
         const struct seq_sequence *eq = &s->seq.sequence[s->erase_seq];
@@ -386,7 +389,7 @@ static void change(struct os *s, int id, int d, int fine) {
         else sq->next = target == sq->current ? -1 : target;
         break;
     }
-    case F_BPM: q->tempo10 = clampi(q->tempo10 + d * (fine ? 1 : 10), 300, 3000); break;
+    case F_BPM: *seq_tempo_ref(sq) = clampi(*seq_tempo_ref(sq) + d * (fine ? 1 : 10), 300, 3000); break;
     case F_SIG_NUM: q->sig_num = clampi(q->sig_num + d, 1, 16); break;
     case F_SIG_DEN: {
         static const int dens[] = {4, 8, 16};
@@ -443,7 +446,7 @@ static void change(struct os *s, int id, int d, int fine) {
     case F_TC_SWING: sq->swing = seq_swing_step(sq, sq->swing, d); break;
     case F_TC_SHIFT: sq->shift_later = !sq->shift_later; break;
     case F_TC_AMOUNT: sq->shift_ticks = clampi(sq->shift_ticks + d, 0, SEQ_PPQ / 2 - 1); break;
-    case F_TC_TRACK: s->tc_track = clampi(s->tc_track + d, 0, SEQ_TRACKS - 1); break;
+    case F_TC_TRACK: s->tc_track = clampi(s->tc_track + d, -1, SEQ_TRACKS - 1); break; // left of 1 is ALL TRACKS
     case F_FROM_BAR: case F_FROM_BEAT: case F_FROM_TICK:
         s->tc_from = move_ticks(q, s->tc_from, id - F_FROM_BAR, d);
         break;
@@ -667,7 +670,7 @@ static void draw_now(struct os *s, struct ui *u) {
     lcd_rule(u, 10, line); // right under the track data
     if (MAIN_FIELDS[s->cursor_play].id == F_NOW) // the cursor on it: the wheel moves it
         lcd_inverse(u, (LCD_COLS - (int)strlen(line) - 2) / 2 + 5, 10, line + 4);
-    double seconds = s->seq.pos > 0 ? s->seq.pos / SEQ_PPQ * 600.0 / q->tempo10 : 0;
+    double seconds = s->seq.pos > 0 ? s->seq.pos / SEQ_PPQ * 600.0 / seq_tempo(&s->seq) : 0;
     long frames = (long)(seconds * 30.0); // 30 frames per second, as on the MPC3000's clock
     snprintf(line, sizeof line, "(%02ld:%02ld:%02ld:%02ld)", frames / 108000 % 100, frames / 1800 % 60, frames / 30 % 60,
              frames % 30);
@@ -690,7 +693,7 @@ static const struct field MAIN_XL[COUNT(MAIN_FIELDS)] = {
 };
 static const int MAIN_XL_ORDER[] = {0, 14, 1, 3, 4, 12, 13, 5, 2, 6, 8, 11, 7, 9, 10};
 static const struct label MAIN_XL_LABELS[] = {
-    {2, 0, "Sq:"}, {5, 1, "\x01:"}, {5, 8, "(SEQ)"}, {5, 14, "Tsig:"}, {5, 21, "/"}, {6, 1, "Timing:"},
+    {2, 0, "Sq:"}, {5, 1, "\x01:"}, {5, 14, "Tsig:"}, {5, 21, "/"}, {6, 1, "Timing:"},
     {6, 14, "Count:"}, {7, 1, "Loop:"}, {7, 14, "Bars:"}, {9, 0, "Tr:"}, {10, 1, "ON:"}, {10, 14, "Pgm:"},
     {11, 1, "S:"}, {11, 7, ":"}, {12, 14, "Velo%:"},
 };
@@ -709,7 +712,9 @@ static void main_xl_push(struct os *s, int dir) {
 static void draw_main_xl(struct os *s, struct ui *u, int shifted) {
     const struct seq_sequence *q = current(s);
     const struct seq_track *k = &q->track[s->seq.track];
-    lcd_tab(u, 0, 8, "TrMUTE", 1);
+    if (shifted && k->solo) lcd_inverse(u, 0, KEY_ROW, "<Solo>");
+    else if (shifted) lcd_text(u, 0, KEY_ROW, "<Solo>");
+    else lcd_tab(u, 0, 8, "TrMUTE", 1);
     lcd_text(u, 9, KEY_ROW, shifted ? "<Rename>" : "<Tr ->");
     lcd_text(u, 18, KEY_ROW, shifted ? "<Copy>" : "<Tr +>");
     int bar, beat, tick;
@@ -726,6 +731,7 @@ static void draw_main_xl(struct os *s, struct ui *u, int shifted) {
     lcd_box(u, 0, 4 * CELL_H + 6, UI_W, 9 * CELL_H);
     lcd_dotted(u, 4, 8 * CELL_H + 7, UI_W - 8);
     for (int i = 0; i < COUNT(MAIN_XL_LABELS); i++) lcd_text(u, MAIN_XL_LABELS[i].col, MAIN_XL_LABELS[i].row, MAIN_XL_LABELS[i].text);
+    lcd_text(u, 8, 5, s->seq.tempo_master ? "(MST)" : "(SEQ)"); // Tempo Source: the sequence's BPM or the master's
     if (k->type != TRACK_MIDI) { // the drum track's program, by name, as the XL shows it after S:
         snprintf(b, sizeof b, "%.12s", s->programs[k->kit].name);
         lcd_text(u, 1, 12, b);
@@ -788,7 +794,7 @@ static void main_knobs(struct os *s, const struct input *in) {
         struct seq_track *t = &q->track[sq->track];
         int midi = t->type == TRACK_MIDI, at;
         if (k == 0) at = knob_at(sq->track, 0, SEQ_TRACKS - 1);
-        else if (k == 1) at = knob_at(q->tempo10, 300, 3000);
+        else if (k == 1) at = knob_at(seq_tempo(&s->seq), 300, 3000);
         else at = midi ? knob_at(t->program, 0, 128) : knob_at(t->kit, 0, OS_PROGRAMS - 1);
         int last = s->knob_last[k], now = in->knob[k];
         s->knob_last[k] = now;
@@ -799,7 +805,7 @@ static void main_knobs(struct os *s, const struct input *in) {
             s->knob_caught[2] = 0; // another track's program: K3 catches up to it again
             s->cursor_play = MAIN_TRACK_FIELD;
         } else if (k == 1) {
-            q->tempo10 = knob_value(pos, 300, 3000) / 10 * 10;
+            *seq_tempo_ref(&s->seq) = knob_value(pos, 300, 3000) / 10 * 10;
             s->cursor_play = 1;
         } else {
             if (midi) t->program = knob_value(pos, 0, 128);
@@ -1066,7 +1072,10 @@ void seq_screen_frame(struct os *s, struct ui *u, const struct input *in) {
         ui_wake(u, 1);
         return;
     }
-    if (input_down(in, IN_B1)) k->on = !k->on;
+    if (input_down(in, IN_B1) && in->shift) { // Shift + B1: solo the track (others silenced while any is soloed)
+        k->solo = !k->solo;
+        for (int i = 0; i < SEQ_TRACKS; i++) mixer_changed(s, i);
+    } else if (input_down(in, IN_B1)) k->on = !k->on;
     if (input_down(in, IN_B2)) sq->track = clampi(sq->track - 1, 0, SEQ_TRACKS - 1);
     if (input_down(in, IN_B3)) sq->track = clampi(sq->track + 1, 0, SEQ_TRACKS - 1);
     int xl_moves = lcd_layout == LAYOUT_2000XL ? os_wheel_moves(s, in) : 0;
@@ -1082,7 +1091,7 @@ void seq_screen_frame(struct os *s, struct ui *u, const struct input *in) {
         struct seq_track *t = &current(s)->track[sq->track];
         int f = in->fader;
         switch (MAIN_FIELDS[s->cursor_play].id) {
-        case F_BPM: current(s)->tempo10 = (300 + 2700 * f / 127) / 10 * 10; break; // whole BPM
+        case F_BPM: *seq_tempo_ref(sq) = (300 + 2700 * f / 127) / 10 * 10; break; // whole BPM
         default: sq->track = f * (SEQ_TRACKS - 1) / 127; break;
         case F_CHN: t->channel = f * 16 / 127; break;
         case F_PGM:
@@ -1095,12 +1104,14 @@ void seq_screen_frame(struct os *s, struct ui *u, const struct input *in) {
     if (lcd_layout == LAYOUT_2000XL) {
         draw_main_xl(s, u, in->shift && !asking);
     } else {
-        lcd_text(u, 0, KEY_ROW, "<Tk on/off>");
+        if (in->shift && !asking && current(s)->track[sq->track].solo) lcd_inverse(u, 0, KEY_ROW, "<Solo>");
+        else lcd_text(u, 0, KEY_ROW, in->shift && !asking ? "<Solo>" : "<Tk on/off>");
         lcd_text(u, 11, KEY_ROW, in->shift && !asking ? "<Rename>" : " <Trk->");
         lcd_text(u, 20, KEY_ROW, in->shift && !asking ? "<Copy>" : "<Trk+>");
         lcd_rule(u, TITLE_ROW, "Play/Record");
         lcd_rule(u, 6, "Track Data");
         draw_labels(u, MAIN_LABELS, COUNT(MAIN_LABELS));
+        lcd_text(u, 10, 4, sq->tempo_master ? "(MST)" : "(SEQ)"); // Tempo Source: the sequence's BPM or the master's
         draw_fields(s, u, MAIN_FIELDS, COUNT(MAIN_FIELDS), s->cursor_play);
         draw_now(s, u);
     }
@@ -1136,7 +1147,7 @@ static void tc_knobs(struct os *s, const struct input *in) {
         if (swing_shown(s)) s->cursor_tc = 1;
     }
     if (in->knob_moved[1]) sq->shift_ticks = knob_follow(s, in, 1, sq->shift_ticks, 0, SEQ_PPQ / 2 - 1), s->cursor_tc = 3;
-    if (in->knob_moved[2]) s->tc_track = knob_follow(s, in, 2, s->tc_track, 0, SEQ_TRACKS - 1), s->cursor_tc = 4;
+    if (in->knob_moved[2]) s->tc_track = knob_follow(s, in, 2, s->tc_track + 1, 0, SEQ_TRACKS) - 1, s->cursor_tc = 4;
 }
 
 // Each pad hit adds that pad to the notes Move Existing works on, or takes it off again.
@@ -1529,7 +1540,7 @@ static void draw_knob(struct ui *u, int cx, int cy, int r, double turn, int fill
 // a triangle under it when selected, the name written downwards (A, 0, 1), its fader beside
 // the name (dotted when muted), and a line between strips. In LCD dots, 10 wide.
 #define STRIP 10
-#define STRIP_TOP (50 + XL_DROP / 2) // dots down: the track's settings and its EQ above (lower on the 2000XL layout)
+#define STRIP_TOP (58 + XL_DROP / 2) // dots down: the track's settings, sends or EQ above (lower on the 2000XL layout)
 static void draw_strip(struct ui *u, int i, int track, const struct seq_track *k, int selected) {
     int x0 = (i * STRIP) * 2, y0 = STRIP_TOP * 2;
 #define DOT(x, y) lcd_dot(u, x0 + (x) * 2, y0 + (y) * 2, LCD_FG)
@@ -1562,7 +1573,22 @@ static void draw_strip(struct ui *u, int i, int track, const struct seq_track *k
 
 void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
     struct seq *sq = &s->seq;
-    if (s->mixer_ask) { // Shift + B1 <Reset EQ>: every track's EQ back to flat, once confirmed
+    int bus_view = s->fx_routing == ROUTE_RACK && !s->mixer_eq; // SIMPLE, K1-K3 on the buses
+    if (s->mixer_ask && bus_view) { // Shift + B1 <Reset Bus>: every track's bus sends back to 0, once confirmed
+        if (input_down(in, IN_B3)) {
+            os_undo_save(s, "Reset Send");
+            pthread_mutex_lock(&sq->lock);
+            unsigned char zero[ENGINE_SENDS];
+            memset(zero, 0, sizeof zero);
+            for (int i = 0; i < SEQ_TRACKS; i++) memset(current(s)->track[i].send, 0, sizeof current(s)->track[i].send);
+            pthread_mutex_unlock(&sq->lock);
+            for (int i = 0; i < SEQ_TRACKS; i++) rack_track_sends(s, i + 1, zero);
+            os_toast(s, u, "Sends reset on every track");
+            s->mixer_ask = 0;
+        } else if (input_down(in, IN_B1)) {
+            s->mixer_ask = 0;
+        }
+    } else if (s->mixer_ask) { // Shift + B1 <Reset EQ>: every track's EQ back to flat, once confirmed
         if (input_down(in, IN_B3)) {
             os_undo_save(s, "Reset EQ");
             pthread_mutex_lock(&sq->lock);
@@ -1577,6 +1603,9 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
         } else if (input_down(in, IN_B1)) {
             s->mixer_ask = 0;
         }
+    } else if (input_down(in, IN_B3) && !in->shift && s->fx_routing == ROUTE_RACK) { // SIMPLE <EQ>: K1-K3 the EQ, or the sends
+        s->mixer_eq = !s->mixer_eq;
+        for (int i = 0; i < 3; i++) s->knob_caught[i] = 0;
     } else if (input_down(in, IN_B3) && !in->shift) { // <FX>: the FX Sends page (Track/Mixer effects)
         sends_open(s);
         ui_wake(u, 1);
@@ -1638,7 +1667,17 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     if (changed) mixer_changed(s, t);
     const char *band = 0;
-    for (int b = 0; b < 3; b++) { // K1-K3: the EQ's low, mid and high gains, caught like the slider
+    int sends = s->fx_routing == ROUTE_RACK && !s->mixer_eq, send_changed = -1; // SIMPLE: K1-K3 send to buses A-C
+    for (int b = 0; sends && b < RACK_BUSES; b++) {
+        if (!in->knob_moved[b]) continue;
+        int last = s->knob_last[b], now = in->knob[b], at = k->send[b] * 127 / 100;
+        s->knob_last[b] = now;
+        int pos = os_knob_take(s, &s->knob_caught[b], last, now, at);
+        if (pos >= 0) k->send[b] = (unsigned char)(pos * 100 / 127), send_changed = b;
+    }
+    unsigned char send[ENGINE_SENDS];
+    memcpy(send, k->send, sizeof send);
+    for (int b = 0; !sends && b < 3; b++) { // K1-K3: the EQ's low, mid and high gains, caught like the slider
         if (!in->knob_moved[b]) continue;
         int *g = b == 0 ? &k->eq.lg : b == 1 ? &k->eq.mg : &k->eq.hg, max = eq_gain_max(k->eq.type);
         int at = (*g + max) * 127 / (2 * max), last = s->knob_last[b], now = in->knob[b];
@@ -1657,7 +1696,7 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
         lcd_text(u, 0, KEY_ROW, "<No>");
         lcd_text(u, 21, KEY_ROW, "<Yes>");
     } else if (in->shift) {
-        lcd_text(u, 0, KEY_ROW, "<Reset EQ>");
+        lcd_text(u, 0, KEY_ROW, bus_view ? "<Reset Send>" : "<Reset EQ>");
         if (s->midi.mixer_cc) lcd_inverse(u, 11, KEY_ROW, "<MIDI CC>");
         else lcd_text(u, 11, KEY_ROW, "<MIDI CC>");
         lcd_text(u, 20, KEY_ROW, "<EQ>");
@@ -1666,7 +1705,9 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
         else lcd_text(u, 0, KEY_ROW, "<Mute>");
         if (k->solo) lcd_inverse(u, 9, KEY_ROW, "<Solo>");
         else lcd_text(u, 9, KEY_ROW, "<Solo>");
-        lcd_text(u, 21, KEY_ROW, "<FX>");
+        if (s->fx_routing != ROUTE_RACK) lcd_text(u, 21, KEY_ROW, "<FX>");
+        else if (s->mixer_eq) lcd_inverse(u, 21, KEY_ROW, "<EQ>");
+        else lcd_text(u, 21, KEY_ROW, "<EQ>");
     }
     // On the 2000XL layout everything under the tabs sits XL_DROP lower; DEFAULT as it was.
     int dy = XL_DROP;
@@ -1675,32 +1716,60 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
     if (k->type == TRACK_MIDI) snprintf(line, sizeof line, "Pgm:%d", k->program);
     else snprintf(line, sizeof line, "Pgm:%02d", k->kit + 1);
     lcd_text_y(u, 19, CELL_H + dy, line);
-    // The EQ: a knob for each band, its pointer at the gain, the frequency under it.
+    // The EQ: a knob for each band, its pointer at the gain, the band and its frequency under it.
     int hz[3] = {q.lf, q.mf, q.type == EQ_1073 ? 12000 : q.hf}, gain[3] = {q.lg, q.mg, q.hg}, max = eq_gain_max(q.type);
+    static const char *const BAND[3] = {"LO", "MID", "HI"};
     for (int b = 0; b < 3; b++) {
         int cx = 22 + b * 56;
-        draw_knob(u, cx, 24 + dy / 2, 5, q.on ? (double)gain[b] / max : 0, 0);
-        eq_freq_text(hz[b], f, sizeof f);
-        int len = (int)strlen(f), col = (cx * 2 - LCD_X) / CELL_W - len / 2;
-        lcd_text_y(u, col < 0 ? 0 : col, 4 * CELL_H + dy, f);
+        char name[8];
+        if (sends) { // the sends instead: each knob at its level, the bus and level under it
+            draw_knob(u, cx, 24 + dy / 2, 5, send[b] / 50.0 - 1, 0);
+            // In the small font, three lines in the space of two: the bus, its level, its effect.
+            char fxn[24];
+            int ft = atomic_load(&s->rack.type[b][0]);
+            snprintf(name, sizeof name, "SEND %c", 'A' + b);
+            snprintf(f, sizeof f, "%d", send[b]);
+            snprintf(fxn, sizeof fxn, "%.18s", ft > FX_OFF ? fx_name(ft) : "OFF");
+            const char *ln[3] = {name, f, fxn};
+            for (int i = 0; i < 3; i++) {
+                int x = cx * 2 - (int)strlen(ln[i]) * 3;
+                lcd_small_text(u, x < 0 ? 0 : x, 65 + dy + i * 11, ln[i], LCD_FG);
+            }
+            continue;
+        } else {
+            draw_knob(u, cx, 24 + dy / 2, 5, q.on ? (double)gain[b] / max : 0, 0);
+            snprintf(name, sizeof name, "%s", BAND[b]);
+            eq_freq_text(hz[b], f, sizeof f);
+            const char *ln[2] = {name, f}; // small, as the sends: the band, its frequency
+            for (int i = 0; i < 2; i++) {
+                int x = cx * 2 - (int)strlen(ln[i]) * 3;
+                lcd_small_text(u, x < 0 ? 0 : x, 68 + dy + i * 12, ln[i], LCD_FG);
+            }
+        }
     }
-    if (!q.on) lcd_text_y(u, 22, 2 * CELL_H + dy, "OFF");
+    if (!q.on && !sends) lcd_text_y(u, 22, 2 * CELL_H + dy, "OFF");
     pan_text(k->pan, pan, sizeof pan);
-    char chn[8];
-    if (k->channel > 0) snprintf(chn, sizeof chn, "%d", k->channel);
-    else snprintf(chn, sizeof chn, "OFF");
-    snprintf(line, sizeof line, "Level:%3d Pan:%-3s Chn:%s", k->level, pan, chn);
-    lcd_text_y(u, 0, 5 * CELL_H + dy, line);
+    snprintf(line, sizeof line, "Level:%3d Pan:%-3s", k->level, pan);
+    lcd_text_y(u, 0, 98 + dy, line);
     for (int i = 0; i < 16; i++) {
         int track = s->bank * 16 + i;
         if (track >= SEQ_TRACKS) break;
         draw_strip(u, i, track, &current(s)->track[track], track == t);
     }
-    if (s->mixer_ask) {
+    if (s->mixer_ask && bus_view) {
+        lcd_inverse(u, 0, 2, " Reset the sends A-C on   ");
+        lcd_inverse(u, 0, 3, " every track to 0?        ");
+    } else if (s->mixer_ask) {
         lcd_inverse(u, 0, 2, " Reset the EQ on every    ");
         lcd_inverse(u, 0, 3, " track to flat?           ");
     }
     pthread_mutex_unlock(&sq->lock);
+    if (send_changed >= 0) {
+        rack_track_sends(s, t + 1, send);
+        char g[16];
+        snprintf(g, sizeof g, "Send %c %d", 'A' + send_changed, send[send_changed]);
+        os_toast(s, u, g);
+    }
     if (eq_changed) {
         os_eq_push(s, t);
         char g[16];
@@ -2237,7 +2306,7 @@ static void tap_tempo(struct os *s, struct ui *u) {
     seq_sync_tempo_tap(&s->seq, tempo10);
     char msg[32];
     pthread_mutex_lock(&s->seq.lock);
-    int t = current(s)->tempo10;
+    int t = seq_tempo(&s->seq);
     pthread_mutex_unlock(&s->seq.lock);
     snprintf(msg, sizeof msg, "BPM: %d.%d", t / 10, t % 10);
     os_toast(s, u, msg);

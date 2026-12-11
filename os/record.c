@@ -268,8 +268,8 @@ static long max_frames(const struct os *s) {
     return frames < ENGINE_RATE ? ENGINE_RATE : frames > most ? most : frames;
 }
 
-static long ticks_to_frames(const struct seq_sequence *q, long ticks) {
-    return (long)llround((double)ticks * 600.0 * ENGINE_RATE / ((double)q->tempo10 * SEQ_PPQ));
+static long ticks_to_frames(const struct seq *sq, long ticks) {
+    return (long)llround((double)ticks * 600.0 * ENGINE_RATE / ((double)seq_tempo(sq) * SEQ_PPQ));
 }
 
 // Reader FIXED: the machine has its own rate and bits and plays every sound as it would hold it,
@@ -379,7 +379,7 @@ int record_pad(struct os *s, struct ui *u, int slot) {
         pthread_mutex_lock(&s->seq.lock);
         const struct seq_sequence *q = &s->seq.sequence[s->seq.current];
         int track = s->seq.track, type = q->track[track].type;
-        long ticks = (long)llround((double)frames / rate * q->tempo10 * SEQ_PPQ / 600.0);
+        long ticks = (long)llround((double)frames / rate * seq_tempo(&s->seq) * SEQ_PPQ / 600.0);
         pthread_mutex_unlock(&s->seq.lock);
         if (type == TRACK_MIDI) snprintf(msg, sizeof msg, "Pad %c%02d: MIDI track, no note", 'A' + slot / 16, slot % 16 + 1);
         else seq_add_note(&s->seq, s->seq.current, track, 0, slot, 127, ticks < 1 ? 1 : ticks > 65535 ? 65535 : (int)ticks);
@@ -442,7 +442,7 @@ static void start_audio_track(struct os *s) {
     const struct rec_settings *r = &s->rec_set[1];
     pthread_mutex_lock(&s->seq.lock);
     const struct seq_sequence *q = &s->seq.sequence[s->seq.current];
-    long length = ticks_to_frames(q, seq_length(q));
+    long length = ticks_to_frames(&s->seq, seq_length(q));
     pthread_mutex_unlock(&s->seq.lock);
     s->at_length = r->length == RLEN_SEQ ? length : r->length == RLEN_DOUBLE ? 2 * length : 0;
     s->at_latency = s->rec.latency; // played along to the click: the take is that much later
@@ -459,7 +459,7 @@ static void start_audio_track(struct os *s) {
 static void start_resample_sequence(struct os *s) {
     pthread_mutex_lock(&s->seq.lock);
     const struct seq_sequence *q = &s->seq.sequence[s->seq.current];
-    s->at_length = ticks_to_frames(q, seq_length(q));
+    s->at_length = ticks_to_frames(&s->seq, seq_length(q));
     pthread_mutex_unlock(&s->seq.lock);
     s->at_latency = s->reader == READER_NATIVE ? 0 : READER_DELAY; // the clocked readers' notes come out that much late
     atomic_store(&s->rec.thru_resample, s->rec_set[4].thru_record);
@@ -999,7 +999,7 @@ static void looper_start(struct os *s, struct ui *u) {
     const struct seq_sequence *q = &s->seq.sequence[s->seq.current];
     int track = s->seq.track, midi = q->track[track].type == TRACK_MIDI, loop = q->loop_bar;
     int stopped = s->seq.mode == SEQ_STOPPED, wraps = s->seq.wrap_count;
-    long length = ticks_to_frames(q, seq_length(q));
+    long length = ticks_to_frames(&s->seq, seq_length(q));
     pthread_mutex_unlock(&s->seq.lock);
     if (midi) {
         os_toast(s, u, "MIDI track: select a drum track");

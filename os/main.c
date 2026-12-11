@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
         os.midi_ports = midi_ports_enable;
     }
     os.set_led_style = panel_set_bicolour_style;
-    os.set_backlight = panel_set_backlight; // changed on Additional Settings 1
+    os.set_backlight = panel_set_backlight; // changed on Additional Settings 4
     panel_set_backlight(os.backlight);      // as saved (the settings loaded before this hook was there)
     os.usbmode = usbmode_hw(&os.input_src); // USB DATA MODE
     os.set_pad_threshold = panel_set_pad_threshold;

@@ -124,6 +124,8 @@ struct seq {
     int current, next; // next is the sequence queued while playing, or -1
     int track;         // the active track
     int rec_arm, metronome, count_in;
+    int tempo_master; // MIDI Settings Tempo Source: 0 SEQUENCE (each its own BPM), 1 MASTER (all play at master10)
+    int master10;     // the master BPM times ten
     int click_audio;  // the metronome during audio track and Live Looper takes (and Resample SEQUENCE): 0 off
     int audio_take;   // set by the OS while one of those takes runs (the count-in clicks either way)
     int click_loop;   // after a Live Looper take, while the sequence plays on: 0 no click, 1 click
@@ -257,8 +259,13 @@ void seq_send_cc(struct seq *s, int channel, int cc, int value);
 int seq_add_note(struct seq *s, int sequence, int track, uint32_t tick, int note, int vel, int dur);
 // Timing Correct on recorded notes: track's notes in [from, to). notes[n] picks which
 // note numbers move; NULL moves them all.
+void seq_sort_track(struct seq_track *k); // its notes back in time order (caller holds the lock)
 int seq_move_existing(struct seq *s, int track, uint32_t from, uint32_t to, const unsigned char *notes);
 void seq_sync_tempo_tap(struct seq *s, int tempo10);
+// The BPM (times ten) playing now: the master's under Tempo Source MASTER, else the current sequence's;
+// seq_tempo_ref is where to change it.
+int seq_tempo(const struct seq *s);
+int *seq_tempo_ref(struct seq *s);
 void seq_set_repeat(struct seq *s, int on);
 void seq_repeat_press(struct seq *s, int pad, int note, int vel, int channel, int record);
 void seq_repeat_press_tuned(struct seq *s, int pad, int note, int tune, int vel, int channel, int record);

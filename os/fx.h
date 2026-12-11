@@ -11,7 +11,7 @@
 enum {
     FX_OFF,
     // Reverbs: Decay, Tone, Mix
-    FX_ASR_HALL, FX_ROOM, FX_PLATE, FX_SPRING, FX_SNARE, FX_GATED,
+    FX_MPC_HALL, FX_ROOM, FX_PLATE, FX_SPRING, FX_SNARE, FX_GATED,
     // Delays
     FX_DUB, FX_DDL, FX_TAPE, FX_ANALOG, FX_PINGPONG, FX_SLAP,
     // Modulation
@@ -27,8 +27,12 @@ enum {
     FX_VINYL,
     FX_JTM45, FX_FUZZ, FX_JC, FX_DC30, FX_MFC42, FX_B15,
     FX_STEREO, // STEREO ENHANCER: one side a few ms later (the Haas effect), a mono sound made wide
+    FX_OURS,   // ours end here; the ported ASR-10 effects follow, in asr.c's ASR_FX order
+    FX_A_HALL = FX_OURS, // ROM-01 HALL REVERB
+    FX_A_LAST = FX_OURS + 49, // ROM-50 VAN DER POL: ROM-n is FX_OURS + n - 1
     FX_COUNT
 };
+#define FX_PARAMS 32 // the most controls an effect has: 3 for ours, more for an ASR-10 effect
 
 // Categories, in the order Print Effects scrolls them: Reverb first, then EQ, then Delay.
 enum { FXC_REVERB, FXC_EQ, FXC_DELAY, FXC_MOD, FXC_DRIVE, FXC_AMP, FX_CATS };
@@ -43,7 +47,8 @@ struct fx_state;
 
 struct fx {
     int type;
-    int p[3];            // the three controls, 0..127
+    int p[FX_PARAMS];    // the controls: ours three, 0..127; an ASR-10 effect's in its own ranges
+    int send;            // run as a send effect (ASR-10: its dry part switched off)
     double bpm;          // for delay times synced to the tempo
     struct fx_state *st; // its buffers, from fx_new
 };
@@ -83,7 +88,7 @@ struct fx_chain {
     atomic_int on;    // Input Effect ON: the input goes through the chain before it is heard or recorded
     atomic_int input; // FXIN_*
     atomic_int mode;  // FXM_*
-    atomic_int type[FX_SLOTS], p[FX_SLOTS][3]; // set by the UI thread
+    atomic_int type[FX_SLOTS], p[FX_SLOTS][FX_PARAMS]; // set by the UI thread
     atomic_int bpm10;
     _Atomic float load; // the share of each audio block the chain took, 0..1
     struct fx *slot[FX_SLOTS]; // the audio thread's own, following type and p
@@ -92,6 +97,7 @@ struct fx_chain {
     float inst_z[8];     // its filters' state (audio thread)
     int inst_set_gain, inst_set_bright; // what the filters were last set for
     float inst_c[2][5];  // the high-pass and the bright peak, as biquads
+    struct fx_rack *rack; // FX Routing RACK: the send buses, or NULL (CLASSIC only)
 };
 
 int fx_chain_init(struct fx_chain *c); // 0, or -1 when there is no memory for its buffers
@@ -114,8 +120,9 @@ void fx_instrument(struct fx_chain *c, float *buf, int frames);
 struct fx_inserts {
     atomic_int track[FX_INSERTS]; // 1 + the track, or 0: free
     atomic_int pos[FX_INSERTS];   // its place in that track's chain
-    atomic_int type[FX_INSERTS], p[FX_INSERTS][3];
+    atomic_int type[FX_INSERTS], p[FX_INSERTS][FX_PARAMS];
     atomic_int bpm10;
+    _Atomic float load[FX_INSERTS]; // each slot's share of an audio block, 0..1 (peak, falling slowly)
     struct fx *slot[FX_INSERTS];  // the audio thread's own, following type and p
     int was_track[FX_INSERTS];    // the audio thread's own: the track each was last seen on
 };
@@ -128,3 +135,43 @@ void fx_inserts_process(struct fx_inserts *ins, int track, float *buf, int frame
 // Audio thread, after the voices: TRACK, each slot on its send bus, its return added to out;
 // PAD, the pad's bus through the chain into out. buses[i] for slot i, buses[FX_SLOTS] the pad.
 void fx_chain_buses(struct fx_chain *c, float *const *buses, float *out, int frames);
+
+// ---- The FX Rack (FX Routing: RACK) ----
+//
+// Three send buses, A, B and C, one for each K knob on the mixer: every track has a send to each.
+// A bus is one effect, giving back only what it adds (the dry part taken out, as a send effect
+// does). Its Return (100 unless set) is how much comes back into the mix.
+//
+// One budget for every effect wherever it sits: RACK_MAX_UNITS in all (the bus effects and the
+// insert effects together), no limit on ASR-10 ones (the Effects page warns when the CPU runs high). Each unit's time is
+// measured as it runs and shown, so the limits can be raised later from what the device shows.
+#define RACK_BUSES 3
+#define RACK_BUS_SLOTS 1 // SIMPLE: one effect a bus (room for a chain later)
+#define RACK_MAX_UNITS 16
+#define RACK_PARAMS FX_PARAMS // shown three to a page (K1-K3)
+struct fx_rack {
+    atomic_int on; // FX Routing RACK: the sends go to the buses
+    atomic_int type[RACK_BUSES][RACK_BUS_SLOTS], p[RACK_BUSES][RACK_BUS_SLOTS][RACK_PARAMS];
+    atomic_int ret[RACK_BUSES]; // Return, 0..100
+    atomic_int bpm10;
+    _Atomic float load[RACK_BUSES][RACK_BUS_SLOTS]; // each unit's share of an audio block, 0..1 (peak, falling slowly)
+    struct fx *slot[RACK_BUSES][RACK_BUS_SLOTS];  // the audio thread's own, following type and p
+};
+int fx_rack_init(struct fx_rack *r); // 0, or -1 with no memory for the buffers
+void fx_rack_free(struct fx_rack *r);
+void fx_rack_copy(struct fx_rack *to, const struct fx_rack *from); // the settings only
+int fx_is_asr(int type); // an ASR-10 effect
+int fx_has_asr(void);     // the ASR-10 effects are in this build
+int fx_known(int type);   // an effect this build has (not FX_OFF)
+int fx_step_classic(int type, int d, int cat); // CLASSIC: ours then the ASR-10's; cat -1 all, FX_CATS the ASR-10's
+int fx_cat_classic(int type);                  // fx_cat_of, or FX_CATS for an ASR-10 effect
+int fx_param_count(int type); // its controls: 3 for ours, more for an ASR effect (in pages of 3)
+int fx_param_lo(int type, int i); // a control's range: 0..127 for ours
+int fx_param_hi(int type, int i);
+// An ASR-10 effect's VAR (control 0) chosen: every control set to that variation's values.
+void fx_asr_variation(int type, int var, int *p);
+int fx_param_clamp(int type, int i, int v);   // into its range
+int fx_param_from127(int type, int i, int v); // a knob or the slider (0..127) to its range
+int fx_param_to127(int type, int i, int v);
+// Audio thread: each bus (buses[0..2], the sends) through its chain, the return added to out.
+void fx_rack_process(struct fx_rack *r, float *const *buses, float *out, int frames);

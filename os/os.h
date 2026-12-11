@@ -18,13 +18,13 @@ enum { RENAME_NONE, RENAME_SEQ, RENAME_TRACK, RENAME_PROGRAM, RENAME_SOUND, RENA
 enum { PADTPL_DEFAULT, PADTPL_CHROMATIC, PADTPL_SCALE, PADTPL_KINDS }; // Pad Notes templates
 enum { INPUT_LINE, INPUT_MIC, INPUT_USB, INPUT_INST, INPUT_SOURCES }; // where sampling and Input Effects take their audio
 // (INST, a guitar or bass in the left input, mono through the instrument stage, added last: saved numbers stay)
-#define OS_NUMBER "2.1C"
-#define OS_VERSION "LA Version " OS_NUMBER " (12/06/26)" // 26 columns: a four-digit year will not fit
+#define OS_NUMBER "2.2A"
+#define OS_VERSION "LA Version " OS_NUMBER " (12/11/26)" // 26 columns: a four-digit year will not fit
 #define OS_TITLE_MS 7500
 
 #define OS_POWER_FORCE_MS 15000 // if an orderly shutdown has not finished by then, cut the power
 
-enum { OS_SAMPLE, OS_BROWSER, OS_PROJECT, OS_TITLE, OS_SHUTDOWN, OS_MAIN, OS_TC, OS_METRO, OS_PROGRAM, OS_ERASE, OS_LOOP, OS_S600, OS_LEVELS, OS_MIXER, OS_RECORD, OS_REPEAT, OS_ZONES, OS_EQ, OS_MIDI, OS_CCMAP, OS_PADNOTES, OS_PRINT, OS_INFX, OS_MUTE, OS_HELP, OS_MASTER, OS_SENDS, OS_SONG, OS_STEP, OS_WARP, OS_PREFS, OS_DISK, OS_SEQCOPY, OS_ARPEDIT, OS_MULTI, OS_INSERT, OS_USBMODE, OS_COPYEV, OS_COPYBARS, OS_OUTS };
+enum { OS_SAMPLE, OS_BROWSER, OS_PROJECT, OS_TITLE, OS_SHUTDOWN, OS_MAIN, OS_TC, OS_METRO, OS_PROGRAM, OS_ERASE, OS_LOOP, OS_S600, OS_LEVELS, OS_MIXER, OS_RECORD, OS_REPEAT, OS_ZONES, OS_EQ, OS_MIDI, OS_CCMAP, OS_PADNOTES, OS_PRINT, OS_INFX, OS_MUTE, OS_HELP, OS_MASTER, OS_SENDS, OS_SONG, OS_STEP, OS_WARP, OS_PREFS, OS_DISK, OS_SEQCOPY, OS_ARPEDIT, OS_MULTI, OS_INSERT, OS_USBMODE, OS_COPYEV, OS_COPYBARS, OS_OUTS, OS_RACK };
 enum { DISK_SAVE, DISK_LOAD, DISK_EXPORT, DISK_USB, DISK_MODES }; // DISK_USB: USB DATA MODE
 enum { DISK_PROJECT, DISK_PROGRAM, DISK_SAMPLE, DISK_SETTINGS, DISK_AUTOLOAD, DISK_FX, DISK_ARP, DISK_TRACKFX, DISK_WAVE,
        DISK_SND,                                       // an Akai .SND: the sound on the selected pad
@@ -209,7 +209,7 @@ struct os {
     struct midi_settings midi;
     int km_owner[ENGINE_KEYMAPS]; // MULTI: which S600 slot (1 + it) each engine key map is, or 0
     int prog_refresh, prog_inst;  // Program Config: a program (1 + it) whose Type or Inst changed, and its new Inst (+ 2)
-    int auto_root;                // Auto Root (Additional Settings 4): a sound's ROOT found when it is loaded
+    int auto_root;                // Auto Root (Additional Settings 2): a sound's ROOT found when it is loaded
     struct fx_inserts ins;        // the eight insert slots (types and settings the audio thread follows)
     int ins_cursor, ins_sel;      // the Insert page: its field, and which of the track's chain
     int multi_pressed;            // the pad last pressed on the MULTI screen (the instrument stays selected)
@@ -308,7 +308,8 @@ struct os {
     void (*midi_usb_send)(const unsigned char *m, int n); // USB MIDI only (the outputs' message to LA DAW), or NULL
     unsigned char outs_sent[160]; // that message as last sent, to send again only when it changes
     int outs_sent_n, outs_sent_playing;
-    int outs_daw; // Additional Settings 5, Outs to DAW: that message sent (ON to start)
+    int asr_look_off; // Settings 3, ASR-10 Look OFF: the Effects pages in the MPC's colours (ON to start)
+    int outs_daw; // Additional Settings 3, Outs to DAW: that message sent (ON to start)
     int wheel_fields; // Additional Settings 1, Wheel Turn: 0 VALUE (SHIFT + turn moves the cursor), 1 FIELD (the other way)
     void (*midi_ports)(int ext, int usb); // which ports are switched on, or NULL
     int midi_held[128]; // engine slot + 1 a MIDI note is sounding on, or 0
@@ -426,13 +427,16 @@ struct os {
     int temp_pad;        // the pad temp was copied from: it can only go back into that sample
     // Print Effects (PAD FX): one effect printed onto the selected pad's sound.
     struct fx *print_fx;          // the effect, NULL until first used
-    int print_type, print_p[3];   // FX_*, its three controls
+    int print_type, print_p[FX_PARAMS]; // FX_*, its controls (an ASR-10 effect's, in pages of three)
+    int print_page;               // which three K1-K3 have
+    int print_cat;                // the category EFFECT steps through (browsing changes no effect)
     int print_tail;               // 0 AUTO, else tenths of a second
     int cursor_print, print_return;
     struct sample *print_preview; // what <Play> rendered, playing on the engine
     // Input Effects (KNOB FX): a chain of up to FX_SLOTS on the live input.
     struct fx_chain fx;
     int infx_slot, cursor_infx, infx_preset, infx_edited, infx_return;
+    int infx_ppage, ins_ppage;    // CLASSIC: the page of 3 controls shown (an ASR-10 effect has more)
     int infx_kind;                // the preset Type: guitar, bass, keyboard, other
     int infx_line;                // Input when it is not MIC: FXIN_MONO_L, MONO_R or STEREO
     int64_t fx_save_at;           // when to write the chain to the card, or 0
@@ -443,18 +447,33 @@ struct os {
     // Input Effects' three modes each keep their own chain, so a mix's Track FX are there again
     // after recording through Input FX. The one in use is also in fx (the audio thread's copy).
     struct fx_config {
-        int type[FX_SLOTS], p[FX_SLOTS][3];
+        int type[FX_SLOTS], p[FX_SLOTS][FX_PARAMS];
         int kind, preset, edited;
     } fx_cfg[FXM_COUNT];
     int infx_mode;                // FXM_*
     int infx_pad;                 // PAD: the pad (in the program) the chain is on
     int sends_fx, cursor_sends;   // the mixer's FX Sends page: which effect's sends show
+    // FX Routing (Additional Settings 3): CLASSIC, the nine Track FX sends of KNOB FX; or RACK,
+    // three send buses A-C (K1-K3) with chains, see fx.h.
+    int fx_routing;
+    struct fx_rack rack;
+    int rack_bus, rack_cursor, rack_page; // the FX Rack page: which bus, which field, which page of controls
+    // The Effects page (FX Routing SIMPLE): which view (EV_*), the field, the row picked in each
+    // view, and the category shown for that row (0 ASR, then 1 + FXC_*).
+    int fxe_view, fxe_field, fxe_row[3], fxe_cat;
+    int fxe_page; // which three of the effect's controls K1-K3 have (<PAGE>)
+    int fxe_ask, fxe_ask_type; // FXE_ASK_*: a question over the page; the effect it would set
+    int ins_by_pad; // SIMPLE's inserts: each row on a pad (1), or on a track (0)
+    int fxe_simple, fxe_classic_mode; // SIMPLE in use; CLASSIC's Type, for going back to it
+    int mixer_eq; // SIMPLE: the mixer's K1-K3 are the EQ (<EQ> on), else sends A-C
     int song_sel, song_step_sel, cursor_song, song_return; // the Song page: which song, which step
     int song_ask; // <Export> asked: 1 + the sequence it goes into, waiting for <Export> again or <Cancel>
     uint32_t step_tick;           // Step Edit: Now
     int cursor_step, step_return, step_armed;
     int step_grid, step_row;      // Step Edit's Grid view (Shift + SEQ again), and its selected pad row
     int step_mnote, step_mtop;    // the Grid on a MIDI track: the selected note, and the note on the top row
+    int step_rows8;               // the Grid shows 8 rows (taller), not 16 (SHIFT + B3)
+    int grid_nudge, nudge_ticks;  // the Grid's Nudge window open (SHIFT + B2 on a note); ticks, - earlier + later
     // Warp: the page (0 Warp, 1 S-Series), its settings, the render under way and its result.
     int warp_page, warp_cursor, warp_return, warp_pad, warp_dirty;
     int warp_pct, warp_pitch, warp_fine, warp_bars;
@@ -482,7 +501,7 @@ struct os {
     int pad_bright; // Pad Bright: how bright the pads light, 1 to PAD_BRIGHT_LEVELS (full)
     int pads_sel;   // the pad of the bank shown that is the selected one, where pads are sounds; -1 none
 #define PAD_BRIGHT_LEVELS 6
-    int lit_pads;      // Additional Settings 1: LIT_PADS_*
+    int lit_pads;      // Additional Settings 4: LIT_PADS_*
     unsigned pads_have; // a bit a pad of the bank shown: lit by Pad Lights (all, or those with a sound)
     // Save/Load (Shift + Pad 16).
     const char *data_dir;         // MPC600S on the card, or NULL (tests point it at a folder)
@@ -518,8 +537,8 @@ struct os {
     int machine_interp; // its pitch: 0 stepped, 1 interpolated
     int machine_hiss; // the noise of its outputs: dB below full scale, 0 none
     int machine_in, machine_noise, machine_out; // its input filter (MACHINE_IN_*), noise (dB below full scale, 0 none) and output filter (0, 1)
-    int reader, reader_clock; // Additional Settings 3: how sounds are read (READER_*), and the FIXED clock in Hz
-    int backlight;                  // Additional Settings 1: the display's light, 1..PANEL_BACKLIGHT_LEVELS
+    int reader, reader_clock; // Additional Settings 4: how sounds are read (READER_*), and the FIXED clock in Hz
+    int backlight;                  // Additional Settings 4: the display's light, 1..PANEL_BACKLIGHT_LEVELS
     void (*set_backlight)(int level); // tells the panel, or NULL
     const struct usbmode_hooks *usbmode; // USB DATA MODE, or NULL where there is none
     int usbm_op, usbm_ask, usbm_watch;   // the step last started; the "Exit anyway?" question; left while starting
@@ -749,6 +768,27 @@ void inserts_save_line(const struct os *s, char *b, size_t n);
 void inserts_load_line(struct os *s, const char *line);
 int inserts_used(const struct os *s);                   // insert slots in use, of FX_INSERT_SLOTS
 void sends_frame(struct os *s, struct ui *u, const struct input *in);
+// The FX Rack (FX Routing RACK), in rack.c.
+enum { ROUTE_CLASSIC, ROUTE_RACK };
+void rack_init(struct os *s);
+void rack_routing(struct os *s, int routing); // CLASSIC or RACK, now
+void rack_open(struct os *s, int bus);
+void rack_frame(struct os *s, struct ui *u, const struct input *in);
+// Puts `type` in a bus slot, its controls at their defaults, if the unit limits allow (else a
+// message, and 0).
+int rack_put(struct os *s, struct ui *u, int bus, int slot, int type);
+// FX Routing changed: SIMPLE keeps the chain on the input, three effects at most.
+void infx_routing_changed(struct os *s);
+enum { EV_TRACK, EV_INSERT, EV_INPUT, EV_COUNT }; // the Effects page's views, in KNOB FX's order: TRACK (the sends) first
+#define FXE_INPUTS 3 // SIMPLE: input effects at once
+enum { FXE_ASK_NONE, FXE_ASK_CLEAR, FXE_ASK_REVERB }; // the Effects page's questions
+// The Effects page's fields: a row's effect is EF_ROW + row, an insert row's track EF_TRK + row.
+enum { EF_TYPE, EF_ON, EF_IN, EF_GAIN, EF_BRT, EF_ROW, EF_TRK = EF_ROW + 8, EF_CAT = EF_TRK + 8, EF_MODE, EF_K1, EF_SEL = EF_K1 + 3, EF_COUNT };
+void rack_sends_frame(struct os *s, struct ui *u, const struct input *in); // the FX Sends page, RACK
+void rack_track_sends(struct os *s, int track, const unsigned char *levels); // a track's sends, to the engine
+int rack_units(const struct os *s, int *asr);  // effect units in use (bus + insert effects), and ASR ones
+void rack_save_line(const struct os *s, char *b, size_t n);
+void rack_load_line(struct os *s, const char *line);
 void os_sends_push(struct os *s); // every track's sends to the engine, and whether they work
 
 // Print Effects and Input Effects, in fxpage.c.
@@ -759,6 +799,7 @@ void infx_open(struct os *s);
 void infx_frame(struct os *s, struct ui *u, const struct input *in);
 void infx_power_on(struct os *s);       // Input Effects off and as new, at power-on
 void infx_cursor_effect(struct os *s); // the cursor on Effect #, as KNOB FX pressed again puts it
+void infx_next_view(struct os *s); // FX Routing SIMPLE, KNOB FX again: TRACK, INPUT, INSERT in turn
 int infx_presets(void);
 const char *infx_preset_name(int i);
 int infx_preset_kind(int i);

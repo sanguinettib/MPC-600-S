@@ -558,7 +558,7 @@ static void process_events(struct engine *e) {
         case EV_INSERTS:
             for (int i = 0; i < ENGINE_INSERTS; i++) {
                 int was = e->ins_track[i];
-                e->ins_track[i] = ev->ins[i] > 0 && ev->ins[i] < ENGINE_TRACKS ? ev->ins[i] : 0;
+                e->ins_track[i] = (ev->ins[i] > 0 && ev->ins[i] < ENGINE_TRACKS) || (ev->ins[i] >= ENGINE_INS_PAD && ev->ins[i] < ENGINE_INS_PAD + ENGINE_PADS) ? ev->ins[i] : 0;
                 if (e->ins_track[i] != was) memset(e->ins_buf[i], 0, sizeof e->ins_buf[i]);
             }
             break;
@@ -1327,8 +1327,11 @@ void engine_render(struct engine *e, float *out, int frames) {
         for (int b = 0; b < ENGINE_BUSES && v->track > 0; b++)
             if (e->bus[b].track == v->track) to = e->bus[b].buf;
         int ins = -1; // a track with inserts: into its own bus at full level and centre (fader, pan, sends after)
-        for (int b = 0; b < ENGINE_INSERTS && v->track > 0 && e->insert_hook; b++)
-            if (e->ins_track[b] == v->track) ins = b;
+        for (int b = 0; b < ENGINE_INSERTS && e->insert_hook; b++) {
+            int k = e->ins_track[b], slot = k - ENGINE_INS_PAD;
+            if (k >= ENGINE_INS_PAD ? v->pad >= 0 && (v->pad == slot || v->pad == slot + ENGINE_S600) : k && k == v->track) ins = b;
+        }
+        int ins_by_pad = ins >= 0 && e->ins_track[ins] >= ENGINE_INS_PAD; // its fader, pan and sends as any voice's, then the inserts
         int trk_a = by_track && v->track > 0 && v->track < ENGINE_TRACKS ? atomic_load_explicit(&e->trk_out[v->track], memory_order_relaxed) : 0;
         int by_pad = outs && !by_track && v->pad >= 0 && v->p.usb_out > 0 && v->p.usb_out < ENGINE_OUT_CODES;
         int out_a = by_pad ? v->p.usb_out : by_track && to == out && ins < 0 ? trk_a : 0; // by track: here only when no bus comes after
@@ -1341,6 +1344,7 @@ void engine_render(struct engine *e, float *out, int frames) {
             }
             out_a = 0;
         }
+        if (out_a && ins_by_pad) ins = -1, ins_by_pad = 0; // to an output: no per-pad inserts on the way
         int ins_pad = out_a && ins >= 0; // by pad on a track with inserts: the mix through them, the output as before
         if (out_a) { // rendered alone: to its output, and to where it would have gone
             float one[ENGINE_MAX_BLOCK * 2];
@@ -1393,6 +1397,21 @@ void engine_render(struct engine *e, float *out, int frames) {
             }
             continue;
         }
+        if (ins_by_pad) { // per pad: rendered as any voice (fader, pan, sends from it), into the pad's insert bus
+            float one[ENGINE_MAX_BLOCK * 2];
+            memset(one, 0, (size_t)frames * 2 * sizeof(float));
+            render_voice(e, v, one, frames, bend, mod);
+            const float *send = sends_on && v->track > 0 && v->track < ENGINE_TRACKS ? e->send[v->track] : 0;
+            for (int k = 0; send && k < ENGINE_SENDS; k++)
+                if (send[k] > 0)
+                    for (int n = 0; n < frames * 2; n++) e->fxbus[k][n] += one[n] * send[k];
+            for (int n = 0; n < frames * 2; n++) e->ins_buf[ins][n] += one[n];
+            if (v->stage != V_FREE) {
+                active++;
+                nlit = slot_mark(lit, nlit, v->pad);
+            }
+            continue;
+        }
         if (ins >= 0 && !(fx_pad >= 0 && (v->pad == fx_pad || v->pad == fx_pad + ENGINE_S600))) {
             int cut = v->track_cut, pan = v->track_pan;
             v->track_cut = 0, v->track_pan = 0;
@@ -1431,6 +1450,11 @@ void engine_render(struct engine *e, float *out, int frames) {
         if (!t) continue;
         float *buf = e->ins_buf[b];
         e->insert_hook(e->insert_ctx, e, t, buf, frames);
+        if (t >= ENGINE_INS_PAD) { // a pad's: its fader, pan and sends were on its notes already
+            if (guard(buf, frames * 2)) memset(buf, 0, (size_t)frames * 2 * sizeof(float));
+            for (int n = 0; n < frames * 2; n++) out[n] += buf[n];
+            continue;
+        }
         float mix = (100.0f - (float)e->trk_cut[t]) / 100.0f, g = mix * mix; // the fader, on the voices' curve
         float theta = ((float)e->trk_pan[t] + 50.0f) / 100.0f * (PI / 2.0f);
         float gl = g * (float)cos(theta) * SQRT2, gr = g * (float)sin(theta) * SQRT2;

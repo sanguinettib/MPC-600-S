@@ -588,6 +588,8 @@ int disk_project_save(struct os *s, const char *dir) {
     wstr(&b, line);
     w32(&b, SEQ_SONGS); // the songs' names (2.0D)
     for (int g = 0; g < SEQ_SONGS; g++) wstr(&b, sq->song[g].name);
+    rack_save_line(s, line, sizeof line); // the FX Rack's buses (2.1R)
+    wstr(&b, line);
     int ok = b.ok;
     if (fclose(b.f) != 0) ok = 0;
     if (ok && write_sounds(&l, dir) != 0) ok = 0;
@@ -693,6 +695,9 @@ int disk_project_load(struct os *s, const char *dir) {
         rstr(&b, nm, sizeof nm);
         if (b.ok && g < SEQ_SONGS) snprintf(sq->song[g].name, sizeof sq->song[g].name, "%s", nm);
     }
+    line[0] = 0;
+    if (b.ok) rstr(&b, line, sizeof line);
+    rack_load_line(s, b.ok ? line : ""); // none saved (an older project): the buses empty
     fclose(b.f);
     for (int i = 0; i < nsounds; i++) // a sound nothing took (a pad that no longer exists)
         if (sounds[i] && sounds[i]->refs == 0) sample_free(sounds[i]);
@@ -738,6 +743,7 @@ void disk_new_project(struct os *s) {
     infx_power_on(s);
     master_defaults(&s->master);
     inserts_load_line(s, "");
+    rack_load_line(s, "");
     prefs_startup(s);
     s->disk_last_saved[DISK_PROJECT][0] = 0;
     os_set_program(s, 0); // (it switches the pads too: never set the number by hand)
@@ -1128,6 +1134,7 @@ static int render(struct os *s, int song, int which, int track, int mono, const 
     struct fx_chain c;
     memset(&c, 0, sizeof c);
     struct fx_inserts *ic = calloc(1, sizeof *ic); // the insert effects, fresh, as set now
+    struct fx_rack *rk = calloc(1, sizeof *rk);
     if (!e || !q || !m || !ic) goto done;
     engine_init(e);
     engine_copy_reader(e, s->engine); // sounds read as they are heard: the same reader, the same machine
@@ -1139,7 +1146,7 @@ static int render(struct os *s, int song, int which, int track, int mono, const 
         for (int i = 0; i < FX_INSERTS; i++) {
             atomic_store(&ic->track[i], atomic_load(&s->ins.track[i])), atomic_store(&ic->pos[i], atomic_load(&s->ins.pos[i]));
             atomic_store(&ic->type[i], atomic_load(&s->ins.type[i]));
-            for (int k = 0; k < 3; k++) atomic_store(&ic->p[i][k], atomic_load(&s->ins.p[i][k]));
+            for (int k = 0; k < FX_PARAMS; k++) atomic_store(&ic->p[i][k], atomic_load(&s->ins.p[i][k]));
         }
         atomic_store(&ic->bpm10, atomic_load(&s->ins.bpm10));
         memcpy(e->ins_track, s->engine->ins_track, sizeof e->ins_track);
@@ -1164,7 +1171,7 @@ static int render(struct os *s, int song, int which, int track, int mono, const 
         if (fx_chain_init(&c) != 0) goto done;
         for (int i = 0; i < FX_SLOTS; i++) {
             atomic_store(&c.type[i], atomic_load(&s->fx.type[i]));
-            for (int k = 0; k < 3; k++) atomic_store(&c.p[i][k], atomic_load(&s->fx.p[i][k]));
+            for (int k = 0; k < FX_PARAMS; k++) atomic_store(&c.p[i][k], atomic_load(&s->fx.p[i][k]));
         }
         atomic_store(&c.mode, atomic_load(&s->fx.mode));
         atomic_store(&c.on, atomic_load(&s->fx.on));
@@ -1173,6 +1180,7 @@ static int render(struct os *s, int song, int which, int track, int mono, const 
         atomic_store(&e->sends_on, atomic_load(&s->engine->sends_on));
         atomic_store(&e->fx_pad, atomic_load(&s->engine->fx_pad));
         e->fx_hook = fx_engine_hook, e->fx_ctx = &c;
+        if (rk && fx_rack_init(rk) == 0) fx_rack_copy(rk, &s->rack), c.rack = rk; // the FX Rack's buses, fresh
         master_init(m);
         char line[256];
         master_save_line(&s->master, line, sizeof line);
@@ -1208,6 +1216,7 @@ done:
     if (c.slot[0])
         for (int i = 0; i < FX_SLOTS; i++) fx_free(c.slot[i]);
     if (ic) fx_inserts_free(ic), free(ic);
+    if (rk) fx_rack_free(rk), free(rk);
     if (m && m->vfx) fx_free(m->vfx);
     free(out), free(m), free(q), free(e);
     return rc;

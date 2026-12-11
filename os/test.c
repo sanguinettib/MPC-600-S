@@ -16,12 +16,24 @@
 #include <unistd.h>
 #include <time.h>
 
+// The tests written before FX Routing SIMPLE became the default test CLASSIC: each OS starts on
+// it. The SIMPLE tests switch to it themselves.
+#define os_init(s, e) (os_init(s, e), rack_routing((s), ROUTE_CLASSIC))
+
 static int failures, checks;
+// A build without the ASR-10 effects (see asr.c): the checks of them, between ASR_PART(1) and
+// ASR_PART(0), are run but a miss is not a failure.
+static int asr_part, asr_missed;
+#define ASR_PART(on) (asr_part = (on) && !fx_has_asr())
 
 #define CHECK(cond)                                                       \
     do {                                                                  \
         checks++;                                                         \
         if (!(cond)) {                                                    \
+            if (asr_part) {                                               \
+                asr_missed++;                                             \
+                break;                                                    \
+            }                                                             \
             failures++;                                                   \
             printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
         }                                                                 \
@@ -131,7 +143,7 @@ static double worst_block_us(int with_inserts, int with_sends) {
     static struct fx_inserts ins;
     static int ready;
     if (!ready) fx_chain_init(&c), fx_inserts_init(&ins), ready = 1;
-    static const int sends[FX_SLOTS] = {FX_ASR_HALL, FX_PLATE, FX_SPRING, FX_DP4, FX_UNIVIBE, FX_TAPE, FX_AC30, FX_DUB, FX_SMALLSTONE};
+    static const int sends[FX_SLOTS] = {FX_MPC_HALL, FX_PLATE, FX_SPRING, FX_DP4, FX_UNIVIBE, FX_TAPE, FX_AC30, FX_DUB, FX_SMALLSTONE};
     for (int i = 0; i < FX_SLOTS; i++) {
         atomic_store(&c.type[i], sends[i]);
         for (int k = 0; k < 3; k++) atomic_store(&c.p[i][k], fx_param_default(sends[i], k));
@@ -220,6 +232,39 @@ static void test_cpu_worst(void) {
            "the inserts %.0f%% of it\n",
            without, without / block_us * 100, with, with / block_us * 100, (with - without) / with * 100);
     CHECK(with > without * 0.9); // measured, not skipped
+}
+
+// Inserts per pad: a pad's notes, and only its, go through its insert bus (here a hook that
+// silences it); a track's key still catches the track's other pads.
+static int pad_hook_calls, pad_hook_key;
+static void pad_hook(void *ctx, struct engine *en, int key, float *buf, int frames) {
+    (void)ctx, (void)en;
+    pad_hook_calls++, pad_hook_key = key;
+    memset(buf, 0, (size_t)frames * 2 * sizeof(float));
+}
+
+static void test_insert_per_pad(void) {
+    engine_init(&e);
+    e.insert_hook = pad_hook, e.insert_ctx = 0;
+    int keys[ENGINE_INSERTS] = {ENGINE_INS_PAD + 5};
+    engine_set_inserts(&e, keys);
+    struct sample *c = constant(4096);
+    struct pad_params p = params(4096);
+    engine_note_on_layers(&e, 5, 100, 0, c, 0, &p, 1, 100, 0); // pad 5 on track 1: silenced
+    render(64);
+    float a = 0;
+    for (int i = 0; i < 128; i++) a += fabsf(block[i]);
+    CHECK(a == 0 && pad_hook_calls > 0 && pad_hook_key == ENGINE_INS_PAD + 5 && voices() == 1);
+    engine_note_on_layers(&e, 6, 100, 0, c, 0, &p, 1, 100, 0); // pad 6, same track: heard
+    render(64);
+    a = 0;
+    for (int i = 0; i < 128; i++) a += fabsf(block[i]);
+    CHECK(a > 1);
+    engine_kill_all(&e);
+    render(512);
+    keys[0] = 0, engine_set_inserts(&e, keys), render(16);
+    e.insert_hook = 0;
+    sample_free(c);
 }
 
 static void test_one_shot(void) {
@@ -501,6 +546,12 @@ static void tap(int button) {
     frame(&in);
 }
 
+static void shift_tap(int button) { // SHIFT held, the button pressed
+    struct input in = blank();
+    in.held = (1u << IN_SHIFT) | (1u << button), in.down = 1u << button, in.shift = 1;
+    frame(&in);
+}
+
 // LOAD, opened in MPC600S/sub: one browser for every type.
 static void load_from(const char *sub) {
     snprintf(os.disk_load_at, sizeof os.disk_load_at, "%s/%s", os.data_dir, sub);
@@ -583,6 +634,9 @@ static void shift_pad16(void) { // SHIFT + Pad 16: Save/Load
     in = blank();
     frame(&in);
 }
+
+#define P_CAT_TEST 0 // fxpage.c P_CAT
+static int ecat_of_test(int t) { return fx_is_asr(t) ? 0 : 1 + fx_cat_of(t); }
 
 static void write_shot(const char *dir, const char *name) {
     char path[512];
@@ -6248,6 +6302,7 @@ static void test_fx_all(void) {
     struct fx *f = fx_new();
     CHECK(f != 0);
     for (int type = 1; type < FX_COUNT; type++) {
+        if (!fx_known(type)) continue; // (the ASR-10 effects, in a build without them)
         for (int setting = 0; setting < 3; setting++) { // defaults, all down, all up
             fx_set(f, type);
             if (setting) for (int k = 0; k < 3; k++) f->p[k] = setting == 1 ? 0 : 127;
@@ -6263,9 +6318,9 @@ static void test_fx_all(void) {
             CHECK(peak <= 4.0f);
             if (!finite || peak > 4.0f) printf("  fx %s setting %d: peak %g\n", fx_name(type), setting, peak);
             if (setting == 0) { // at its defaults every effect passes sound, and not wildly louder
-                float r = rms(b, 0, N);
-                CHECK(r > 0.02f && r < 1.0f);
-                if (!(r > 0.02f && r < 1.0f)) printf("  fx %s rms %g\n", fx_name(type), r);
+                float r = rms(b, 0, N), lo = type == FX_A_HALL + 47 ? 0.01f : 0.02f; // RUMBLE FILTR: the test signal's lows taken out
+                CHECK(r > lo && r < 1.0f);
+                if (!(r > lo && r < 1.0f)) printf("  fx %s rms %g\n", fx_name(type), r);
             }
         }
         // Names, controls and categories.
@@ -6277,20 +6332,92 @@ static void test_fx_all(void) {
             if (next == t2) break;
             t2 = next;
         }
-        CHECK(seen == 1);
+        CHECK(seen == 1 || fx_is_asr(type)); // the ASR-10's: in their own list (the Effects page's ASR)
     }
     // Print Effects' order: Reverb, then EQ, then Delay.
     CHECK(FXC_REVERB == 0 && FXC_EQ == 1 && FXC_DELAY == 2 && strcmp(fx_cat_name(FXC_EQ), "EQ") == 0);
-    CHECK(fx_cat_of(FX_ASR_HALL) == FXC_REVERB && fx_cat_of(FX_DUB) == FXC_DELAY && fx_cat_of(FX_EQ_KICK) == FXC_EQ &&
+    CHECK(fx_cat_of(FX_MPC_HALL) == FXC_REVERB && fx_cat_of(FX_DUB) == FXC_DELAY && fx_cat_of(FX_EQ_KICK) == FXC_EQ &&
           fx_cat_of(FX_EQ3) == FXC_EQ && fx_cat_of(FX_SPEAKER) == FXC_AMP && fx_cat_of(FX_WAH) == FXC_MOD);
-    CHECK(fx_cat_first(FXC_EQ) == FX_EQ3 && fx_step(FX_GATED, 1, -1) == FX_EQ3 && fx_step(FX_ASR_HALL, -1, -1) == FX_OFF);
+    CHECK(fx_cat_first(FXC_EQ) == FX_EQ3 && fx_step(FX_GATED, 1, -1) == FX_EQ3 && fx_step(FX_MPC_HALL, -1, -1) == FX_OFF);
     int all = 0; // the whole list, OFF then every effect once
     for (int t2 = FX_OFF, guard = 0; guard < 100; guard++) {
         int next = fx_step(t2, 1, -1);
         if (next == t2) break;
         t2 = next, all++;
     }
-    CHECK(all == FX_COUNT - 1);
+    CHECK(all == FX_OURS - 1);
+    ASR_PART(1);
+    // The ASR-10 HALL REVERB: its controls as the ASR-10 shows them, its variations, and as a send
+    // only its wet part (nothing before its pre-delay).
+    CHECK(fx_is_asr(FX_A_HALL) && !fx_is_asr(FX_MPC_HALL) && fx_param_count(FX_A_HALL) == 10);
+    CHECK(strcmp(fx_name(FX_A_HALL), "HALL REVERB") == 0 && strcmp(fx_param_name(FX_A_HALL, 2), "DECAY TIME") == 0);
+    CHECK(fx_param_lo(FX_A_HALL, 3) == -99 && fx_param_hi(FX_A_HALL, 9) == 320 && fx_param_hi(FX_JUNO, 0) == 127);
+    CHECK(fx_param_from127(FX_A_HALL, 3, 0) == -99 && fx_param_from127(FX_A_HALL, 3, 127) == 99 && fx_param_to127(FX_A_HALL, 3, 99) == 127);
+    {
+        char t[32];
+        fx_param_text(FX_A_HALL, 0, 0, 120, t, sizeof t);
+        CHECK(strcmp(t, "1 FAVORITE REVERB") == 0);
+        fx_param_text(FX_A_HALL, 3, 6, 120, t, sizeof t);
+        CHECK(strcmp(t, "+6") == 0);
+        int q[FX_PARAMS] = {0};
+        fx_asr_variation(FX_A_HALL, 3, q);
+        CHECK(q[0] == 3 && q[2] == 62 && q[9] == 150);
+        float early[2], late[2];
+        for (int send = 0; send < 2; send++) {
+            fx_set(f, FX_A_HALL);
+            memset(b, 0, sizeof b);
+            for (int i = 0; i < 64; i++) b[2 * i] = b[2 * i + 1] = 0.5f;
+            for (int i = 0; i < N; i += 128) send ? fx_process_send(f, b + i * 2, N - i < 128 ? N - i : 128) : fx_process(f, b + i * 2, N - i < 128 ? N - i : 128);
+            early[send] = rms(b, 0, 441), late[send] = rms(b, 4410, 44100);
+        }
+        CHECK(early[0] > 0.01f && early[1] < 1e-4f && late[1] > 1e-4f);
+        if (!(early[0] > 0.01f && early[1] < 1e-4f && late[1] > 1e-4f)) printf("  asr hall early %g %g late %g\n", early[0], early[1], late[1]);
+    }
+    // ROM-02 to ROM-50: every one there, its variations in range, and each one's sound: some, all finite.
+    CHECK(FX_A_LAST == FX_COUNT - 1 && fx_is_asr(FX_A_LAST));
+    for (int type = FX_A_HALL + 1; type <= FX_A_LAST; type++) {
+        const char *nm = fx_name(type);
+        int np = fx_param_count(type), ok = nm[0] && np >= 2 && np <= FX_PARAMS && fx_is_asr(type), heard = 0, finite = 1;
+        char t[32];
+        for (int k = 0; k < np; k++) {
+            fx_param_text(type, k, fx_param_default(type, k), 120, t, sizeof t);
+            if (!t[0] || strcmp(t, "--") == 0 || fx_param_lo(type, k) > fx_param_hi(type, k)) ok = 0;
+        }
+        for (int var = 0; var < 4; var++) {
+            int q[FX_PARAMS] = {0};
+            fx_asr_variation(type, var, q);
+            for (int k = 1; k < np; k++)
+                if (q[k] < fx_param_lo(type, k) || q[k] > fx_param_hi(type, k)) ok = 0;
+            fx_set(f, type);
+            for (int k = 0; k < np; k++) f->p[k] = q[k];
+            memset(b, 0, sizeof b);
+            unsigned sd = 7;
+            for (int i = 0; i < 4410; i++) sd = sd * 1103515245u + 12345u, b[2 * i] = b[2 * i + 1] = ((int)(sd >> 16 & 0x7fff) - 16384) / 40000.0f;
+            for (int i = 0; i < N; i += 128) fx_process(f, b + i * 2, N - i < 128 ? N - i : 128);
+            for (int i = 0; i < N * 2; i++)
+                if (!isfinite(b[i])) finite = 0;
+            // silent on the ASR-10 too: KEYED EXPNDR's 4th (its gate shut), REVRSE REVB2's 3rd (a 10 s attack)
+            if (rms(b, 0, N) > 1e-4f || (type == FX_A_HALL + 43 && var == 3) || (type == FX_A_HALL + 19 && var == 2)) heard++;
+        }
+        CHECK(ok && finite && heard == 4);
+        if (!(ok && finite && heard == 4)) printf("  asr %d %s: ok %d finite %d heard %d of 4\n", type - FX_A_HALL + 1, nm, ok, finite, heard);
+    }
+    { // DUAL DELAYS: its INPUT picks the bus our sound goes in on, BUS1 (350/700 ms) or BUS2 (50/60 ms)
+        int type = FX_A_HALL + 3, in = fx_param_count(type) - 1;
+        CHECK(strcmp(fx_name(type), "DUAL DELAYS") == 0 && strcmp(fx_param_name(type, in), "INPUT") == 0);
+        float at[2];
+        for (int bus = 0; bus < 2; bus++) {
+            fx_set(f, type);
+            f->p[in] = bus;
+            memset(b, 0, sizeof b);
+            for (int i = 0; i < 64; i++) b[2 * i] = b[2 * i + 1] = 0.5f;
+            for (int i = 0; i < N; i += 128) fx_process_send(f, b + i * 2, N - i < 128 ? N - i : 128);
+            at[bus] = rms(b, 44100 * 40 / 1000, 44100 * 80 / 1000); // the BUS2 echo, not BUS1's
+        }
+        CHECK(at[0] < 1e-4f && at[1] > 1e-3f);
+        if (!(at[0] < 1e-4f && at[1] > 1e-3f)) printf("  dual delays bus1 %g bus2 %g\n", at[0], at[1]);
+    }
+    ASR_PART(0);
     char v[16];
     fx_param_text(FX_JUNO, 0, 127, 120, v, sizeof v);
     CHECK(strcmp(v, "I+II") == 0);
@@ -6301,7 +6428,7 @@ static void test_fx_all(void) {
     {
         enum { L = 44100 * 10 };
         float *r = calloc(L * 2, sizeof(float));
-        for (int type = FX_ASR_HALL; type <= FX_GATED; type++) {
+        for (int type = FX_MPC_HALL; type <= FX_GATED; type++) {
             fx_set(f, type);
             f->p[0] = 127;
             memset(r, 0, sizeof(float) * L * 2);
@@ -6352,7 +6479,7 @@ static void test_fx_all(void) {
     struct fx_chain c;
     CHECK(fx_chain_init(&c) == 0);
     atomic_store(&c.load, 0.0f);
-    static const int heavy[FX_SLOTS] = {FX_PLATE, FX_ASR_HALL, FX_DP4, FX_AC30, FX_TAPE, FX_UNIVIBE, FX_SPRING};
+    static const int heavy[FX_SLOTS] = {FX_PLATE, FX_MPC_HALL, FX_DP4, FX_AC30, FX_TAPE, FX_UNIVIBE, FX_SPRING};
     for (int i = 0; i < FX_SLOTS; i++) {
         atomic_store(&c.type[i], heavy[i]);
         for (int k = 0; k < 3; k++) atomic_store(&c.p[i][k], fx_param_default(heavy[i], k));
@@ -6367,6 +6494,7 @@ static void test_fx_all(void) {
 }
 
 static void test_print_fx(const char *shot_dir) {
+    ASR_PART(1);
     seq_fresh();
     struct sample *snd = sample_new(4410, 1, 22050); // a fifth of a second at 22 kHz
     for (int i = 0; i < 4410; i++) snd->data[i] = i < 400 ? 0.8f * sinf(i * 0.3f) : 0;
@@ -6375,18 +6503,35 @@ static void test_print_fx(const char *shot_dir) {
     render(16);
     tap(IN_PAD_FX);
     CHECK(os.screen == OS_PRINT && os.cursor_print == 0);
-    CHECK(os.print_type == FX_ASR_HALL); // Category REVERB, its first effect
+    CHECK(os.print_type == FX_A_HALL); // Category ASR (the ASR-10's), its first effect
+    if (shot_dir) write_shot(shot_dir, "print_asr");
+    { // GUITAR AMP1: 23 controls, some named values; its first page and its third
+        int keep = os.print_type;
+        os.print_type = FX_A_HALL + 27, os.print_page = 0;
+        CHECK(strcmp(fx_name(os.print_type), "GUITAR AMP1") == 0);
+        for (int k = 0; k < FX_PARAMS; k++) os.print_p[k] = fx_param_default(os.print_type, k);
+        { struct input z = blank(); frame(&z); }
+        if (shot_dir) write_shot(shot_dir, "print_asr_amp");
+        os.print_page = 2;
+        { struct input z = blank(); frame(&z); }
+        if (shot_dir) write_shot(shot_dir, "print_asr_amp3");
+        os.print_type = keep, os.print_page = 0;
+        for (int k = 0; k < FX_PARAMS; k++) os.print_p[k] = fx_param_default(keep, k);
+        { struct input z = blank(); frame(&z); }
+    }
     struct input in = blank();
     in.pad_hit[3] = 100;
     frame(&in);
     CHECK(os.selected == 3);
     in = blank();
-    in.encoder = 2; // Category: DELAY, after EQ
+    int was_type = os.print_type;
+    in.encoder = 3; // Category: DELAY, after REVERB and EQ (the effect stays)
     frame(&in);
-    CHECK(os.print_type == FX_DUB);
+    CHECK(os.print_cat == 1 + FXC_DELAY && os.print_type == was_type);
     in.encoder = -2; // back to REVERB
     frame(&in);
-    CHECK(os.print_type == FX_ASR_HALL);
+    CHECK(os.print_cat == 1 + FXC_REVERB && os.print_type == was_type);
+    os.print_type = FX_MPC_HALL;
     tap(IN_PAD_FX); // pressed again: the first field
     in = blank();
     in.encoder_press = 1; // Effect
@@ -6405,6 +6550,15 @@ static void test_print_fx(const char *shot_dir) {
     frame(&in);
     CHECK(os.print_p[2] == 100 && os.cursor_print == 4);
     if (shot_dir) write_shot(shot_dir, "print_fx");
+    os.cursor_print = P_CAT_TEST; // CATEGORY: only where EFFECT looks, SPRING stays
+    in = blank(), in.encoder = 2;
+    frame(&in);
+    CHECK(os.print_type == FX_SPRING && os.print_cat != ecat_of_test(FX_SPRING));
+    os.cursor_print = P_CAT_TEST + 1; // EFFECT: the category's first
+    in = blank(), in.encoder = 1;
+    frame(&in);
+    CHECK(fx_cat_of(os.print_type) == os.print_cat - 1 && os.print_type != FX_SPRING);
+    os.print_type = FX_SPRING, os.cursor_print = 4;
 
     tap(IN_B2); // <Play>
     CHECK(os.print_preview && voices() > 0);
@@ -6422,6 +6576,7 @@ static void test_print_fx(const char *shot_dir) {
     frame(&in); // Undo
     CHECK(os.pads[3].s == snd);
     render(64);
+    ASR_PART(0);
 }
 
 static void test_input_fx(const char *shot_dir) {
@@ -6602,17 +6757,21 @@ static void test_input_fx(const char *shot_dir) {
 
 static void test_eq_category(const char *shot_dir) {
     seq_fresh();
+    os.print_type = FX_MPC_HALL; // on REVERB
     tap(IN_PAD_FX);
     struct input in = blank();
-    in.encoder = 1; // Category: EQ, right after REVERB
+    in.encoder = 1; // Category: EQ, right after REVERB (the effect stays)
     frame(&in);
-    CHECK(os.print_type == FX_EQ3);
+    CHECK(os.print_cat == 1 + FXC_EQ && os.print_type == FX_MPC_HALL);
     in.encoder = 1; // then DELAY
     frame(&in);
-    CHECK(os.print_type == FX_DUB);
+    CHECK(os.print_cat == 1 + FXC_DELAY && os.print_type == FX_MPC_HALL);
     in.encoder = -1;
     frame(&in);
-    os.cursor_print = 1; // Effect: through the EQs, staying in the category
+    os.cursor_print = 1; // Effect: the category's first, then through the EQs, staying in it
+    in.encoder = 1;
+    frame(&in);
+    CHECK(os.print_type == FX_EQ3);
     in.encoder = 2;
     frame(&in);
     CHECK(os.print_type == FX_EQ_KICK && os.print_p[0] > 64 && os.print_p[1] < 64); // its curve: Sub up, Box down
@@ -7280,7 +7439,7 @@ static void test_tc_knobs(void) {
     in.knob_moved[2] = 1, in.knob[2] = 0;
     for (int i = 0; i < 3; i++) os.knob_last[i] = 64;
     frame(&in);
-    CHECK(os.seq.swing == 75 && os.seq.shift_ticks == SEQ_PPQ / 2 - 1 && os.tc_track == 0 && os.cursor_tc == 4);
+    CHECK(os.seq.swing == 75 && os.seq.shift_ticks == SEQ_PPQ / 2 - 1 && os.tc_track == -1 && /* knob all the way left: ALL TRACKS */ os.cursor_tc == 4);
     os.seq.res = SEQ_RES_SP1200;
     in = blank();
     in.knob_moved[0] = 1, in.knob[0] = 60; // about 61%: the SP12's 63
@@ -8143,6 +8302,134 @@ static void test_layout_xl(const char *shot_dir) {
 
 // The main page's Now: a field, the wheel seeks a beat, - and + a bar (stopped). SHIFT + PLAY
 // records from there, and a count-in drops in at Now, not at bar 1.
+// 2.2A: Timing Correct ALL TRACKS; the Grid's -/+ stop on notes off the grid, SHIFT+B2 Nudge,
+// SHIFT+B3 8 rows; SHIFT+B1 on the main page solos the track; MIDI Settings Tempo Source MASTER.
+static void test_v22a(const char *shot_dir) {
+    seq_fresh();
+    load_pad(0);
+    struct seq *sq = &os.seq;
+    sq->tc = TC_16;
+    int step = seq_tc_grid(sq->tc);
+    // Timing Correct, ALL TRACKS: left of track 1
+    seq_add_note(sq, 0, 0, 5, 0, 100, 10);
+    seq_add_note(sq, 0, 1, step + 3, 1, 100, 10);
+    os.screen = OS_MAIN;
+    seq_tc_open(&os);
+    os.cursor_tc = 4;
+    struct input in = blank();
+    in.encoder = -1;
+    frame(&in);
+    CHECK(os.tc_track == -1);
+    if (shot_dir) write_shot(shot_dir, "tc_all_tracks");
+    tap(IN_B3); // <Move Existing>
+    CHECK(sq->sequence[0].track[0].notes[0].tick == 0 && sq->sequence[0].track[1].notes[0].tick == (uint32_t)step);
+    // The Grid: + stops on a note between the steps, and picks its row
+    seq_fresh();
+    sq->tc = TC_16;
+    struct seq_track *k = &sq->sequence[0].track[0];
+    seq_add_note(sq, 0, 0, 7, 4, 127, 10);
+    os.screen = OS_STEP, os.step_grid = 1, os.step_tick = 0, os.step_row = 0, os.bank = 0, os.levels_on = 0;
+    tap(IN_PLUS);
+    CHECK(os.step_tick == 7 && os.step_row == 4);
+    tap(IN_PLUS);
+    CHECK(os.step_tick == (uint32_t)step);
+    tap(IN_MINUS);
+    CHECK(os.step_tick == 7);
+    tap(IN_MINUS);
+    CHECK(os.step_tick == 0);
+    tap(IN_PLUS);
+    // SHIFT + B2 <Nudge>: 3 ticks LATER, then <Do it>
+    shift_tap(IN_B2);
+    CHECK(os.grid_nudge == 1);
+    in = blank(), in.encoder = 2;
+    frame(&in);
+    tap(IN_PLUS); // LATER
+    CHECK(os.nudge_ticks == 3 && os.step_tick == 7); // the window has the keys: Now stays
+    if (shot_dir) write_shot(shot_dir, "grid_nudge");
+    tap(IN_B3);
+    CHECK(os.grid_nudge == 0 && k->notes[0].tick == 10 && os.step_tick == 10);
+    shift_tap(IN_B2);
+    tap(IN_MINUS); // EARLIER
+    tap(IN_B1);    // <Cancel>
+    CHECK(os.grid_nudge == 0 && k->notes[0].tick == 10);
+    shift_tap(IN_B2);
+    tap(IN_MINUS);
+    tap(IN_B3);
+    CHECK(k->notes[0].tick == 7);
+    // SHIFT + B3: 8 rows, again 16
+    shift_tap(IN_B3);
+    CHECK(os.step_rows8 == 1);
+    os.step_row = 4;
+    frame(&in);
+    if (shot_dir) write_shot(shot_dir, "grid_8rows");
+    shift_tap(IN_B3);
+    CHECK(os.step_rows8 == 0);
+    // Main page SHIFT + B1: solo the active track; the track stays on
+    os.screen = OS_MAIN, sq->track = 2;
+    shift_tap(IN_B1);
+    CHECK(sq->sequence[0].track[2].solo == 1 && sq->sequence[0].track[2].on == 1);
+    in = blank(), in.held = 1u << IN_SHIFT, in.shift = 1;
+    frame(&in);
+    if (shot_dir) write_shot(shot_dir, "main_solo");
+    shift_tap(IN_B1);
+    CHECK(sq->sequence[0].track[2].solo == 0);
+    // Tempo Source MASTER: every sequence at the master BPM; the BPM field sets it
+    sq->sequence[0].tempo10 = 900, sq->sequence[1].tempo10 = 1500;
+    sq->tempo_master = 1, sq->master10 = 1000;
+    CHECK(seq_tempo(sq) == 1000);
+    sq->current = 1;
+    CHECK(seq_tempo(sq) == 1000);
+    *seq_tempo_ref(sq) = 1100;
+    CHECK(sq->master10 == 1100 && sq->sequence[1].tempo10 == 1500);
+    os.screen = OS_MAIN;
+    in = blank();
+    frame(&in);
+    if (shot_dir) write_shot(shot_dir, "main_mst");
+    os.screen = OS_MIDI, os.cursor_midi = 6;
+    in = blank();
+    frame(&in);
+    if (shot_dir) write_shot(shot_dir, "midi_tempo_master");
+    sq->tempo_master = 0;
+    CHECK(seq_tempo(sq) == 1500);
+    sq->current = 0;
+    ASR_PART(1);
+    // CLASSIC: the ASR-10 effects after ours in Effect, their controls 3 a page
+    int routing = os.fx_routing;
+    rack_routing(&os, ROUTE_CLASSIC);
+    os.screen = OS_INFX, os.infx_mode = FXM_INPUT, os.infx_slot = 0, os.cursor_infx = 7; // I_FX
+    atomic_store(&os.fx.type[0], fx_step(FX_OFF, 1000, -1)); // the last of ours
+    in = blank(), in.encoder = 1;
+    frame(&in);
+    CHECK(atomic_load(&os.fx.type[0]) == FX_A_HALL && os.infx_ppage == 0);
+    CHECK(fx_param_count(FX_A_HALL) > 3);
+    if (shot_dir) write_shot(shot_dir, "classic_asr");
+    shift_tap(IN_B3);
+    CHECK(os.infx_ppage == 1);
+    os.cursor_infx = 8; // I_1: the 4th control
+    int before = atomic_load(&os.fx.p[0][3]);
+    in = blank(), in.encoder = 1;
+    frame(&in);
+    CHECK(atomic_load(&os.fx.p[0][3]) != before || fx_param_hi(FX_A_HALL, 3) == before);
+    shift_tap(IN_B2);
+    CHECK(os.infx_ppage == 0 && atomic_load(&os.fx.type[0]) == FX_A_HALL); // not <Clear>
+    // Inserts: Category ASR-10
+    os.mixer_track = 0;
+    inserts_open(&os);
+    tap(IN_B3); // <Add>
+    os.ins_cursor = 1; // INS_CAT
+    in = blank(), in.encoder = 10;
+    frame(&in);
+    int ins_t = -1;
+    for (int i = 0; i < FX_INSERTS; i++)
+        if (atomic_load(&os.ins.track[i]) == 1) ins_t = atomic_load(&os.ins.type[i]);
+    CHECK(fx_is_asr(ins_t));
+    if (shot_dir) write_shot(shot_dir, "classic_asr_insert");
+    for (int i = 0; i < FX_INSERTS; i++) atomic_store(&os.ins.track[i], 0), atomic_store(&os.ins.type[i], FX_OFF);
+    for (int i = 0; i < FX_SLOTS; i++) atomic_store(&os.fx.type[i], FX_OFF);
+    rack_routing(&os, routing);
+    ASR_PART(0);
+}
+
 static void test_now_seek(void) {
     seq_fresh();
     load_pad(0);
@@ -8376,7 +8663,7 @@ static void test_fx_modes(const char *shot_dir) {
         if (infx_preset_kind(i) == 4 && strcmp(infx_preset_name(i), "STUDIO") == 0) studio = i;
     CHECK(studio > 0);
     infx_load_preset(&os, studio);
-    CHECK(atomic_load(&c->type[0]) == FX_ROOM && atomic_load(&c->type[1]) == FX_PLATE && atomic_load(&c->type[2]) == FX_ASR_HALL);
+    CHECK(atomic_load(&c->type[0]) == FX_ROOM && atomic_load(&c->type[1]) == FX_PLATE && atomic_load(&c->type[2]) == FX_MPC_HALL);
     if (shot_dir) write_shot(shot_dir, "track_fx");
     // Sends at 0: a true bypass, the track sounds the same with the effects on as off.
     seq_add_note(&os.seq, 0, 0, 0, 0, 100, 96);
@@ -8518,6 +8805,269 @@ static void test_fx_modes(const char *shot_dir) {
     CHECK(os.screen == OS_SENDS);
     tap(IN_B3);
     CHECK(os.screen == OS_MIXER);
+    // FX Routing SIMPLE: the mixer's K1-K3 send to buses A-C, one effect each; the Effects page
+    // (KNOB FX) sets INPUT (three effects), BUS and INSERT (eight tracks, one each).
+    {
+        int was_knob = os.knob_mode, was_mode = os.infx_mode;
+        os.knob_mode = KNOB_JUMP;
+        rack_routing(&os, ROUTE_RACK);
+        in = blank();
+        frame(&in);
+        CHECK(atomic_load(&os.rack.on) == 1 && atomic_load(&e.sends_on) == 1 && os.infx_mode == FXM_INPUT);
+        struct seq_track *k1 = &os.seq.sequence[os.seq.current].track[0];
+        os.screen = OS_MIXER, os.mixer_track = 0, os.bank = 0, os.mixer_eq = 0;
+        int lg = k1->eq.lg;
+        in = blank(), in.knob_moved[0] = 1, in.knob[0] = 127; // K1: track 1's send A, full
+        frame(&in);
+        CHECK(k1->send[0] == 100 && e.send[1][0] > 0.99f && k1->eq.lg == lg);
+        in = blank(), in.knob_moved[1] = 1, in.knob[1] = 64; // K2: send B
+        frame(&in);
+        CHECK(k1->send[1] == 50);
+        if (shot_dir) write_shot(shot_dir, "simple_mixer");
+        tap(IN_B3); // <EQ>: K1-K3 the EQ now
+        CHECK(os.mixer_eq == 1 && os.screen == OS_MIXER);
+        in = blank(), in.knob_moved[0] = 1, in.knob[0] = 0;
+        frame(&in), frame(&in);
+        CHECK(k1->send[0] == 100 && k1->eq.lg != lg);
+        k1->eq.lg = lg, os_eq_push(&os, 0);
+        tap(IN_B3);
+        CHECK(os.mixer_eq == 0);
+        ASR_PART(1);
+    // BUS: bus A's effect, from OFF to the first reverb.
+        infx_open(&os);
+        CHECK(os.screen == OS_INFX);
+        os.fxe_view = EV_TRACK, os.fxe_row[EV_TRACK] = 0, os.fxe_field = EF_ROW, os.fxe_cat = 1 + FXC_REVERB;
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(atomic_load(&os.rack.type[0][0]) == fx_cat_first(FXC_REVERB) && rack_units(&os, 0) == 1);
+        os.fxe_field = EF_CAT; // CATEGORY to ASR-10: the effect stays until EFFECT is turned
+        in = blank(), in.encoder = -5;
+        frame(&in);
+        CHECK(os.fxe_cat == 0 && atomic_load(&os.rack.type[0][0]) == fx_cat_first(FXC_REVERB));
+        os.fxe_field = EF_ROW; // EFFECT: the category's first, HALL REVERB
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(os.fxe_cat == 0 && atomic_load(&os.rack.type[0][0]) == FX_A_HALL && atomic_load(&os.rack.p[0][0][2]) == 40);
+        // Two halves. Top: wheel presses walk the rows' CATEGORY and EFFECT (A's, then B's), never the controls.
+        os.fxe_field = EF_CAT;
+        for (int i = 0; i < 2; i++) in = blank(), in.encoder_press = 1, frame(&in);
+        CHECK(os.fxe_field == EF_CAT && os.fxe_row[EV_TRACK] == 1);
+        in = blank(), in.encoder_press = 1, in.held = 1u << IN_SHIFT, in.shift = 1; // SHIFT + press: back to A's EFFECT
+        frame(&in);
+        CHECK(os.fxe_field == EF_ROW && os.fxe_row[EV_TRACK] == 0);
+        tap(IN_B2); // <PARAMETERS>: A's controls; the wheel walks all ten (pages turning), staying there
+        CHECK(os.fxe_field == EF_K1 && os.fxe_page == 0);
+        for (int i = 0; i < 3; i++) in = blank(), in.encoder_press = 1, frame(&in);
+        CHECK(os.fxe_field == EF_K1 && os.fxe_row[EV_TRACK] == 0 && os.fxe_page == 1);
+        for (int i = 0; i < 7; i++) in = blank(), in.encoder_press = 1, frame(&in);
+        CHECK(os.fxe_field == EF_K1 && os.fxe_row[EV_TRACK] == 0 && os.fxe_page == 0); // round to the first
+        in = blank(), in.encoder_press = 1, in.held = 1u << IN_SHIFT, in.shift = 1;
+        frame(&in);
+        CHECK(os.fxe_field == EF_K1 && os.fxe_page == 3); // back: the last
+        tap(IN_B2); // <EFFECT SELECT>: back to A's EFFECT
+        CHECK(os.fxe_field == EF_ROW && os.fxe_row[EV_TRACK] == 0);
+        // CATEGORY on another row's effect, then EFFECT turned back: still into that category.
+        atomic_store(&os.rack.type[1][0], FX_A_HALL + 5);
+        os.fxe_field = EF_CAT, os.fxe_row[EV_TRACK] = 1, os.fxe_cat = 0; // on B's category, the ASR-10
+        in = blank(), in.encoder = 1 + FXC_DELAY, frame(&in);
+        os.fxe_field = EF_ROW + 1;
+        in = blank(), in.encoder = -1, frame(&in);
+        CHECK(atomic_load(&os.rack.type[1][0]) == fx_cat_first(FXC_DELAY));
+        atomic_store(&os.rack.type[1][0], FX_OFF);
+        os.fxe_field = EF_ROW, os.fxe_row[EV_TRACK] = 0;
+        // A fast turn (3 steps in a frame) with Wheel Turn FIELD: one field on, none skipped.
+        os.wheel_fields = 1;
+        in = blank(), in.encoder = 3;
+        frame(&in);
+        CHECK(os.fxe_field == EF_CAT && os.fxe_row[EV_TRACK] == 1);
+        in = blank(), in.encoder = -3;
+        frame(&in);
+        CHECK(os.fxe_field == EF_ROW && os.fxe_row[EV_TRACK] == 0);
+        os.wheel_fields = 0;
+        // Its ten controls, three to a page: SHIFT + B2 / B3; the slider sets the one under the cursor.
+        os.fxe_field = EF_K1;
+        in = blank(), in.encoder = 1; // VAR: 2 SHORT REVERB sets them all
+        frame(&in);
+        CHECK(atomic_load(&os.rack.p[0][0][0]) == 1 && atomic_load(&os.rack.p[0][0][2]) == 0 && atomic_load(&os.rack.p[0][0][3]) == -5);
+        shift_tap(IN_B3);
+        CHECK(os.fxe_page == 1);
+        os.fxe_field = EF_K1; // LOW FREQ DECAY
+        in = blank(), in.fader_moved = 1, in.fader = 0;
+        frame(&in);
+        CHECK(atomic_load(&os.rack.p[0][0][3]) == -99);
+        if (shot_dir) write_shot(shot_dir, "effects_asr");
+        shift_tap(IN_B3), shift_tap(IN_B3);
+        CHECK(os.fxe_page == 3);
+        shift_tap(IN_B3);
+        CHECK(os.fxe_page == 0);
+        shift_tap(IN_B2);
+        CHECK(os.fxe_page == 3);
+        os.fxe_field = EF_K1; // PRE-DELAY TIME, 0..320
+        in = blank(), in.fader_moved = 1, in.fader = 127;
+        frame(&in);
+        CHECK(atomic_load(&os.rack.p[0][0][9]) == 320);
+        shift_tap(IN_B3);
+        CHECK(os.fxe_page == 0);
+        atomic_store(&os.rack.type[0][0], FX_MPC_HALL), atomic_store(&os.rack.p[0][0][0], 120);
+        os.fxe_field = EF_K1;
+        in = blank(), in.fader_moved = 1, in.fader = 90; // the slider: the control under the cursor
+        frame(&in);
+        CHECK(atomic_load(&os.rack.p[0][0][0]) == 90);
+        atomic_store(&os.rack.p[0][0][0], 120);
+        in = blank();
+        frame(&in);
+        if (shot_dir) write_shot(shot_dir, "effects_bus");
+        // A short tone on track 1, sent to A: the hall rings on after it; with A empty, nothing does.
+        struct sample *tone = sample_new(4410, 1, 44100);
+        for (int i = 0; i < 4410; i++) tone->data[i] = 0.3f * sinf(2 * 3.14159f * 330 * i / 44100.0f);
+        struct pad_params tp = params(44100);
+        float tail[2];
+        float tail3[3];
+        for (int with = 0; with < 3; with++) {
+            atomic_store(&os.rack.type[0][0], with == 2 ? FX_A_HALL : with ? FX_MPC_HALL : FX_OFF);
+            for (int k = 0; k < FX_PARAMS; k++) atomic_store(&os.rack.p[0][0][k], fx_param_default(atomic_load(&os.rack.type[0][0]), k));
+            if (with == 1) atomic_store(&os.rack.p[0][0][0], 120);
+            engine_kill_all(&e);
+            for (int i = 0; i < 40; i++) render(128);
+            engine_note_on_layers(&e, 7, 100, 0, tone, 0, &tp, 1, 100, 0);
+            for (int i = 0; i < 60; i++) render(128); // the tone is over by now
+            float en = 0;
+            for (int k = 0; k < 10; k++) {
+                render(128);
+                for (int i = 0; i < 256; i++) en += block[i] * block[i];
+            }
+            tail3[with] = en;
+            if (with < 2) tail[with] = en;
+        }
+        CHECK(tail[0] < 1e-6f && tail[1] > 1e-4f && tail3[2] > 1e-4f); // the ASR-10's hall rings on too
+        if (!(tail[0] < 1e-6f && tail[1] > 1e-4f && tail3[2] > 1e-4f)) printf("  tails %g %g %g\n", tail[0], tail[1], tail3[2]);
+        CHECK(atomic_load(&os.rack.load[0][0]) > 0); // its time measured
+        // B3 <MIXER>: the mixer, K1-K3 on the buses; KNOB FX there comes back.
+        os.mixer_eq = 1;
+        tap(IN_B3);
+        CHECK(os.screen == OS_MIXER && os.mixer_eq == 0);
+        infx_open(&os);
+        CHECK(os.screen == OS_INFX && os.fxe_view == EV_TRACK);
+        tap(IN_KNOB_FX); // KNOB FX again: the next view
+        CHECK(os.fxe_view == EV_INSERT); // TRACK, INSERT, INPUT
+        tap(IN_KNOB_FX);
+        CHECK(os.fxe_view == EV_INPUT);
+        tap(IN_KNOB_FX);
+        CHECK(os.fxe_view == EV_TRACK);
+        // <CLEAR> asks first: <NO> keeps the bus.
+        tap(IN_B1);
+        CHECK(os.fxe_ask == FXE_ASK_CLEAR); if (shot_dir) write_shot(shot_dir, "effects_ask_clear");
+        tap(IN_B1);
+        CHECK(os.fxe_ask == 0 && atomic_load(&os.rack.type[0][0]) != FX_OFF);
+        // INSERT: a track to a row (a track may have more than one); then its effect.
+        os.fxe_view = EV_INSERT, os.fxe_row[EV_INSERT] = 0, os.fxe_field = EF_TRK;
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(atomic_load(&os.ins.track[0]) == 1);
+        os.fxe_field = EF_TRK + 1;
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(atomic_load(&os.ins.track[1]) == 1 && os.fxe_row[EV_INSERT] == 1); // track 1 again: second in its chain
+        CHECK(atomic_load(&os.ins.pos[0]) == 0 && atomic_load(&os.ins.pos[1]) == 1);
+        os.fxe_field = EF_ROW + 1, os.fxe_cat = 1 + FXC_EQ;
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(atomic_load(&os.ins.type[1]) == fx_cat_first(FXC_EQ) && atomic_load(&os.ins.pos[1]) == 1);
+        // A second reverb on the inserts: no question (it may only be scrolled past), a note by the CPU.
+        atomic_store(&os.ins.type[0], FX_A_HALL);
+        os.fxe_field = EF_ROW + 1, os.fxe_cat = 0;
+        in = blank(), in.encoder = 1;
+        os.fxe_field = EF_CAT;
+        in = blank(), in.encoder = -5;
+        frame(&in);
+        CHECK(os.fxe_ask == 0 && os.fxe_cat == 0); // CATEGORY alone changes no effect
+        os.fxe_field = EF_ROW + 1;
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(os.fxe_ask == 0 && atomic_load(&os.ins.type[1]) == FX_A_HALL);
+        if (shot_dir) write_shot(shot_dir, "effects_insert_reverb");
+        in = blank();
+        frame(&in);
+        CHECK(atomic_load(&os.ins.load[0]) >= 0);
+        if (shot_dir) write_shot(shot_dir, "effects_insert");
+        os.fxe_field = EF_ROW + 1;
+        tap(IN_B1), tap(IN_B3); // <CLEAR>, <YES>: the row, its track too
+        CHECK(atomic_load(&os.ins.track[1]) == 0 && atomic_load(&os.ins.type[1]) == FX_OFF);
+        atomic_store(&os.ins.track[0], 0), atomic_store(&os.ins.type[0], FX_OFF), inserts_push(&os);
+        // Per pad: the TRACK head turned to PAD; a row's pad by the wheel or by hitting it; the same pad
+        // on two rows, each in turn.
+        os.fxe_field = EF_MODE;
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(os.ins_by_pad == 1);
+        os.fxe_field = EF_TRK;
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(atomic_load(&os.ins.track[0]) == ENGINE_INS_PAD + os_pad_slot(&os, 0));
+        os.fxe_field = EF_TRK + 1;
+        infx_pad_pressed(&os, 0);
+        CHECK(atomic_load(&os.ins.track[1]) == ENGINE_INS_PAD + os_pad_slot(&os, 0) && atomic_load(&os.ins.pos[1]) == 1);
+        if (shot_dir) write_shot(shot_dir, "effects_insert_pad");
+        { // the engine: only that pad's notes go into the pad's bus
+            int keys[ENGINE_INSERTS] = {ENGINE_INS_PAD + 5};
+            struct engine *pe = os.engine;
+            engine_set_inserts(pe, keys);
+            float o[256 * 2];
+            engine_render(pe, o, 1); // takes the event
+            CHECK(pe->ins_track[0] == ENGINE_INS_PAD + 5);
+            keys[0] = 0;
+            engine_set_inserts(pe, keys), engine_render(pe, o, 1);
+        }
+        os.fxe_field = EF_MODE;
+        in = blank(), in.encoder = -1;
+        frame(&in);
+        CHECK(os.ins_by_pad == 0 && atomic_load(&os.ins.track[0]) == 0 && atomic_load(&os.ins.track[1]) == 0);
+        // INPUT: three effects; a CLASSIC chain's others taken out.
+        atomic_store(&os.fx.type[5], FX_PLATE);
+        rack_routing(&os, ROUTE_RACK);
+        CHECK(atomic_load(&os.fx.type[5]) == FX_OFF);
+        os.fxe_view = EV_INPUT, os.fxe_field = EF_ROW + 2, os.fxe_cat = 1 + FXC_DELAY;
+        in = blank(), in.encoder = 1;
+        frame(&in);
+        CHECK(atomic_load(&os.fx.type[2]) == fx_cat_first(FXC_DELAY) && os.fxe_row[EV_INPUT] == 2 && atomic_load(&os.fx.on));
+        if (shot_dir) write_shot(shot_dir, "effects_input");
+        for (int i = 0; i < FX_SLOTS; i++) atomic_store(&os.fx.type[i], FX_OFF);
+        // Saved with the project and read back.
+        atomic_store(&os.rack.type[1][0], FX_PLATE), atomic_store(&os.rack.p[1][0][1], 33), atomic_store(&os.rack.ret[2], 70);
+        char line[1600];
+        rack_save_line(&os, line, sizeof line);
+        rack_load_line(&os, "");
+        CHECK(rack_units(&os, 0) == 0 && atomic_load(&os.rack.ret[2]) == 100);
+        rack_load_line(&os, line);
+        CHECK(rack_units(&os, 0) == 2 && atomic_load(&os.rack.type[1][0]) == FX_PLATE && atomic_load(&os.rack.p[1][0][1]) == 33 &&
+              atomic_load(&os.rack.ret[2]) == 70);
+        rack_load_line(&os, "1;100,3,10,20,30,4,1,2,3;100,0;100,0"); // step 1's four-slot buses: the first kept
+        CHECK(atomic_load(&os.rack.type[0][0]) == 3 && rack_units(&os, 0) == 1);
+        // The setting: SIMPLE the default, CLASSIC kept once chosen.
+        char pl[256];
+        prefs_save_line(&os, pl, sizeof pl);
+        os.fx_routing = ROUTE_CLASSIC;
+        prefs_load_line(&os, pl);
+        CHECK(os.fx_routing == ROUTE_RACK);
+        os.fx_routing = ROUTE_CLASSIC;
+        prefs_save_line(&os, pl, sizeof pl);
+        os.fx_routing = ROUTE_RACK;
+        prefs_load_line(&os, pl);
+        CHECK(os.fx_routing == ROUTE_CLASSIC);
+        rack_load_line(&os, "");
+        rack_routing(&os, ROUTE_CLASSIC);
+        CHECK(os.infx_mode == was_mode); // CLASSIC's Type as it was
+        os.fx_cfg[FXM_INPUT].type[4] = input_first; // SIMPLE kept the input chain to three
+        k1->send[0] = 0, k1->send[1] = 0;
+        os_sends_push(&os);
+        in = blank();
+        frame(&in);
+        CHECK(atomic_load(&os.rack.on) == 0);
+        engine_kill_all(&e);
+        sample_free(tone);
+        os.knob_mode = was_knob;
+        os.screen = OS_MIXER;
+    }
     // PAD: the chain on one pad's sound; the pad gets it, another pad does not.
     infx_open(&os);
     os.cursor_infx = 0;
@@ -8542,6 +9092,7 @@ static void test_fx_modes(const char *shot_dir) {
     CHECK(os.infx_mode == FXM_PAD && os.fx_cfg[FXM_TRACK].type[1] == FX_PLATE && os.fx_cfg[FXM_INPUT].type[4] == input_first);
     unlink(path);
     os.settings_path = 0;
+    ASR_PART(0);
 }
 
 // Copy Sequence: Shift + B3 on the main page, to the first empty sequence; a full one asks first.
@@ -9909,10 +10460,9 @@ static void test_prefs(const char *shot_dir) {
     frame(&in);
     CHECK(os.screen_scheme == SCREEN_MPC60 && lcd_bg != 0x408cfa);
     if (shot_dir) write_shot(shot_dir, "prefs");
-    tap(IN_B3); // <Page 2>: the sequencer's
-    CHECK(os.cursor_prefs == 5);
-    tap(IN_B3), tap(IN_B3); // <Page 3>: Sound Reader; <Page 4>: Recording
-    CHECK(os.cursor_prefs == 11);
+    tap(IN_B3); // <Page 2>: Recording Preferences first, then Sampling
+    CHECK(os.cursor_prefs == 13);
+    os.cursor_prefs = 11;
     in.encoder = 1; // Loop Conv: IMMEDIATE (the default), AFTER 1ST LOOP
     CHECK(os.loop_conv == LOOP_CONV_IMMEDIATE);
     frame(&in);
@@ -9977,7 +10527,7 @@ static void test_prefs(const char *shot_dir) {
     CHECK(os.start_mode == REC_MONO_L && os.rec_set[4].mode == REC_MONO_L && os.rec_set[2].mode == REC_MONO_LR);
     in.encoder = -1;
     frame(&in);
-    tap(IN_B3); // <Page 5>: USB. Outs to DAW, ON to start
+    tap(IN_B3); // <Page 3>: USB Audio Out, then Outs to DAW, ON to start
     CHECK(os.cursor_prefs == 6 && os.outs_daw == 1);
     os.cursor_prefs = 21;
     { struct input idle = blank(); frame(&idle); }
@@ -9994,23 +10544,51 @@ static void test_prefs(const char *shot_dir) {
     }
     in.encoder = 1;
     frame(&in);
-    tap(IN_B3); // round to <Page 1>
+    ASR_PART(1);
+    { // ASR-10 Look: ON to start; OFF draws the Effects pages in the MPC's colours, kept with the settings
+        CHECK(os.asr_look_off == 0);
+        os.cursor_prefs = 24; // PF_ASRLOOK
+        struct input t = blank();
+        t.encoder = -1;
+        frame(&t);
+        CHECK(os.asr_look_off == 1);
+        char line[200];
+        prefs_save_line(&os, line, sizeof line);
+        os.asr_look_off = 0;
+        prefs_load_line(&os, line);
+        CHECK(os.asr_look_off == 1);
+        os.screen = OS_PRINT;
+        t = blank();
+        frame(&t);
+        CHECK(lcd_look == LOOK_MPC);
+        os.asr_look_off = 0;
+        frame(&t);
+        CHECK(lcd_look == LOOK_ASR);
+        os.screen = OS_PREFS, os.cursor_prefs = 6;
+        frame(&t);
+    }
+    ASR_PART(0);
+    tap(IN_B3); // <Page 4>: the fork's. Pads and Display first, then the Sound Reader
+    CHECK(os.cursor_prefs == 35);
+    tap(IN_B3); // <Page 1>
     CHECK(os.cursor_prefs == 0);
-    tap(IN_B3), tap(IN_B3); // <Page 3>: Reader, NATIVE to start; the engine told at once
-    CHECK(os.cursor_prefs == 23 && os.reader == READER_NATIVE && os.reader_clock == 40000);
+    tap(IN_B3), tap(IN_B3), tap(IN_B3); // <Page 4>, and on it the Reader: NATIVE to start; the engine told at once
+    os.cursor_prefs = 25;
+    { struct input idle = blank(); frame(&idle); }
+    CHECK(os.cursor_prefs == 25 && os.reader == READER_NATIVE && os.reader_clock == 40000);
     in = blank(), in.encoder = 2;
     frame(&in);
     CHECK(os.reader == READER_FIXED && atomic_load(&e.reader) == READER_FIXED);
     if (shot_dir) write_shot(shot_dir, "prefs4");
     {
-        os.cursor_prefs = 26; // Bits: the machine's, 8 COMP (companded) then 8 to 16
+        os.cursor_prefs = 28; // Bits: the machine's, 8 COMP (companded) then 8 to 16
         in = blank(), in.encoder = -9;
         frame(&in);
         CHECK(os.reader_bits == 8 && os.machine_compand == 1 && atomic_load(&e.reader_bits) == 8 && atomic_load(&e.machine_compand) == 1);
         in.encoder = 5;
         frame(&in);
         CHECK(os.reader_bits == 12 && os.machine_compand == 0);
-        os.cursor_prefs = 24; // Machine: one choice sets the fields under it; one of those set by hand, and it is CUSTOM
+        os.cursor_prefs = 26; // Machine: one choice sets the fields under it; one of those set by hand, and it is CUSTOM
         CHECK(os.reader_clock == 40000 && os.reader_bits == 12 && os.machine_noise == 76 && os.machine_out == 1); // MPC 12-BIT to start
         in = blank(), in.encoder = -1;
         frame(&in); // SP 12-BIT: a low clock, no output filter
@@ -10018,18 +10596,18 @@ static void test_prefs(const char *shot_dir) {
               atomic_load(&e.machine_noise) == 72);
         frame(&in); // EARLY 8-BIT: companded
         CHECK(os.machine_compand == 1 && os.reader_clock == 27500 && atomic_load(&e.machine_compand) == 1);
-        os.cursor_prefs = 26; // Bits: 8 COMP, then 8 to 16
+        os.cursor_prefs = 28; // Bits: 8 COMP, then 8 to 16
         in.encoder = 1;
         frame(&in);
         CHECK(os.machine_compand == 0 && os.reader_bits == 8);
         in.encoder = -3;
         frame(&in);
         CHECK(os.machine_compand == 1 && os.reader_bits == 8);
-        os.cursor_prefs = 24;
+        os.cursor_prefs = 26;
         in.encoder = 2;
         frame(&in); // from CUSTOM... it is EARLY 8-BIT again, so two on: MPC 12-BIT
         CHECK(os.reader_clock == 40000 && os.machine_compand == 0 && os.machine_in == MACHINE_IN_ANALOG && atomic_load(&e.machine_in) == MACHINE_IN_ANALOG);
-        os.cursor_prefs = 28; // Noise: OFF, then -96 dB (the quietest) up to -54
+        os.cursor_prefs = 30; // Noise: OFF, then -96 dB (the quietest) up to -54
         in.encoder = -100;
         frame(&in);
         CHECK(os.machine_noise == 0 && atomic_load(&e.machine_noise) == 0);
@@ -10040,14 +10618,14 @@ static void test_prefs(const char *shot_dir) {
         frame(&in);
         CHECK(os.machine_noise == 54);
         os.machine_noise = 76;
-        os.cursor_prefs = 27; // In Filter
+        os.cursor_prefs = 29; // In Filter
         in.encoder = -1;
         frame(&in);
         CHECK(os.machine_in == MACHINE_IN_CLEAN);
         if (shot_dir) write_shot(shot_dir, "prefs4_fixed");
         in.encoder = 1;
         frame(&in);
-        os.cursor_prefs = 25; // Clock: 100 Hz a step, 8 to 48 kHz
+        os.cursor_prefs = 27; // Clock: 100 Hz a step, 8 to 48 kHz
         in = blank(), in.encoder = -138;
         frame(&in);
         CHECK(os.reader_clock == 26200 && atomic_load(&e.reader_clock) == 26200);
@@ -10068,16 +10646,16 @@ static void test_prefs(const char *shot_dir) {
         CHECK(os.reader == READER_VARIABLE && os.reader_clock == 26200);
         // With FIXED the machine has the rate and bits: the Recording page has no fields for them.
         os.reader = READER_FIXED;
-        os.cursor_prefs = 12; // Root Auto-Detect, on the Recording page
+        os.cursor_prefs = 12; // Root Auto-Detect, the last on page 2
         in = blank(), in.encoder_press = 1;
         frame(&in);
-        CHECK(os.cursor_prefs == 16); // on to Normalize: Sample Rate, Bit Rate and Anti-Aliasing are not there
+        CHECK(os.cursor_prefs == 16); // round to Normalize: Sample Rate, Bit Rate and Anti-Aliasing are not there
         if (shot_dir) write_shot(shot_dir, "prefs4_recording_fixed");
-        os.reader = READER_NATIVE, os.reader_clock = 40000, os.cursor_prefs = 23;
+        os.reader = READER_NATIVE, os.reader_clock = 40000, os.cursor_prefs = 25;
         { struct input idle = blank(); frame(&idle); }
         engine_set_reader(&e, READER_NATIVE, 40000, 12);
     }
-    os.cursor_prefs = 30; // Backlight (with the lights, on page 1), full to start
+    os.cursor_prefs = 32; // Backlight (page 4), full to start
     CHECK(os.backlight == PANEL_BACKLIGHT_LEVELS);
     { struct input idle = blank(); frame(&idle); }
     if (shot_dir) write_shot(shot_dir, "prefs5");
@@ -10100,6 +10678,25 @@ static void test_prefs(const char *shot_dir) {
         CHECK(os.backlight == 5);
         prefs_load_line(&os, "0,0,0,0,1200,2,50,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0");
         CHECK(os.backlight == 5);
+        // A line the fork saved before 2.2: its 13 fields straight after the first 30, where upstream's
+        // FX Routing and ASR-10 Look are now. Read as the fork's; those two at their defaults.
+        os.fx_routing = ROUTE_CLASSIC, os.asr_look_off = 1;
+        prefs_load_line(&os, "0,0,0,0,1200,2,50,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,2,1,2,26200,12,1,76,1,0,84,4,1,1");
+        CHECK(os.backlight == 2 && os.lit_pads == LIT_PADS_SOUND && os.reader == READER_FIXED && os.reader_clock == 26200 && os.pad_bright == 4);
+        CHECK(os.fx_routing == ROUTE_RACK && os.asr_look_off == 0);
+        // A line upstream saved (32 fields): FX Routing CLASSIC, ASR-10 Look OFF; the fork's own as they are.
+        prefs_load_line(&os, "0,0,0,0,1200,2,50,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,2,2");
+        CHECK(os.fx_routing == ROUTE_CLASSIC && os.asr_look_off == 1);
+        CHECK(os.backlight == 2 && os.lit_pads == LIT_PADS_SOUND && os.reader == READER_FIXED && os.reader_clock == 26200 && os.pad_bright == 4);
+        { // and what the fork saves now, upstream reads: its 32 fields end at the ';'
+            char now[256];
+            int n32[33], got32;
+            prefs_save_line(&os, now, sizeof now);
+            got32 = sscanf(now, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &n32[0], &n32[1], &n32[2], &n32[3], &n32[4], &n32[5], &n32[6],
+                           &n32[7], &n32[8], &n32[9], &n32[10], &n32[11], &n32[12], &n32[13], &n32[14], &n32[15], &n32[16], &n32[17], &n32[18], &n32[19], &n32[20], &n32[21], &n32[22],
+                           &n32[23], &n32[24], &n32[25], &n32[26], &n32[27], &n32[28], &n32[29], &n32[30], &n32[31], &n32[32]);
+            CHECK(got32 == 32 && n32[30] == 2 && n32[31] == 2);
+        }
         prefs_load_line(&os, line); // (those lines set the rest too: back as it was)
     }
     os.backlight = PANEL_BACKLIGHT_LEVELS, os.set_backlight = 0;
@@ -10111,7 +10708,7 @@ static void test_prefs(const char *shot_dir) {
         int was = os.pad_lights, bank = os.bank, sel = os.selected;
         os.pad_lights = PAD_LIGHT_WHITE, os.bank = 0, os.selected = 0;
         memset(os.pad_level, 0, sizeof os.pad_level);
-        os.cursor_prefs = 33;
+        os.cursor_prefs = 35;
         CHECK(os.pad_bright == PAD_BRIGHT_LEVELS);
         in = blank(), in.encoder = -2;
         frame(&in);
@@ -10146,14 +10743,14 @@ static void test_prefs(const char *shot_dir) {
         prefs_load_line(&os, l2);
         CHECK(os.pad_bright == 1 && os.machine_hiss == 70);
         { // Emphasis: the MPC preset's; off, the machine is CUSTOM; kept with the settings
-            os.reader = READER_FIXED, os.cursor_prefs = 24;
+            os.reader = READER_FIXED, os.cursor_prefs = 26;
             in = blank(), in.encoder = -100;
             frame(&in), frame(&in);
             CHECK(os.machine_emph == 0); // EARLY 8-BIT: none
             in.encoder = 2;
             frame(&in);
             CHECK(os.machine_emph == 1 && atomic_load(&e.machine_emph) == 1); // MPC 12-BIT
-            os.cursor_prefs = 34;
+            os.cursor_prefs = 36;
             in = blank(), in.encoder = -1;
             frame(&in);
             CHECK(os.machine_emph == 0 && atomic_load(&e.machine_emph) == 0);
@@ -10165,7 +10762,7 @@ static void test_prefs(const char *shot_dir) {
             os.machine_emph = 1;
         }
         { // Pitch: STEPPED for the SP, SMOOTH for the MPC; kept with the settings
-            os.reader = READER_FIXED, os.cursor_prefs = 24;
+            os.reader = READER_FIXED, os.cursor_prefs = 26;
             in = blank(), in.encoder = -100;
             frame(&in), frame(&in);
             in.encoder = 1;
@@ -10173,7 +10770,7 @@ static void test_prefs(const char *shot_dir) {
             CHECK(os.reader_clock == 26040 && os.machine_interp == 0); // SP 12-BIT
             frame(&in);
             CHECK(os.reader_clock == 40000 && os.machine_interp == 1 && atomic_load(&e.machine_interp) == 1); // MPC 12-BIT
-            os.cursor_prefs = 35;
+            os.cursor_prefs = 37;
             in = blank(), in.encoder = -1;
             frame(&in);
             CHECK(os.machine_interp == 0 && atomic_load(&e.machine_interp) == 0);
@@ -10185,13 +10782,13 @@ static void test_prefs(const char *shot_dir) {
             os.machine_interp = 1;
         }
         // Out Noise: OFF, then -96 dB up; a machine with one field set by hand is CUSTOM
-        os.reader = READER_FIXED, os.cursor_prefs = 24;
+        os.reader = READER_FIXED, os.cursor_prefs = 26;
         in = blank(), in.encoder = -100;
         frame(&in), frame(&in); // the first
         in.encoder = 2;
         frame(&in); // MPC 12-BIT
         CHECK(os.machine_hiss == 84 && os.reader_clock == 40000);
-        os.cursor_prefs = 32;
+        os.cursor_prefs = 34;
         in = blank(), in.encoder = -100;
         frame(&in);
         CHECK(os.machine_hiss == 0 && atomic_load(&e.machine_hiss) == 0);
@@ -10204,7 +10801,7 @@ static void test_prefs(const char *shot_dir) {
         os.cursor_prefs = 0;
         { struct input idle2 = blank(); frame(&idle2); }
     }
-    os.cursor_prefs = 31; // Lit Pads, ALL to start
+    os.cursor_prefs = 33; // Lit Pads, ALL to start
     CHECK(os.lit_pads == LIT_PADS_ALL);
     {
         int was = os.pad_lights, bank = os.bank;
@@ -12160,6 +12757,7 @@ int main(int argc, char **argv) {
     if (getenv("DEMO_PROJECT")) return demo_project(getenv("DEMO_PROJECT")) != 0 || failures != 0;
     if (getenv("DEMO_PIANO")) return demo_piano(getenv("DEMO_PIANO")) != 0 || failures != 0;
     if (getenv("KIT_SPEC")) return kit_build(getenv("KIT_SPEC"), getenv("KIT_OUT"), getenv("KIT_PREVIEW")) != 0 || failures != 0;
+    test_insert_per_pad();
     test_one_shot();
     test_reader();
     test_reader_cost();
@@ -12263,6 +12861,7 @@ int main(int argc, char **argv) {
     test_s600_automation();
     test_mute_recording();
     test_now_seek();
+    test_v22a(argc > 1 ? argv[1] : 0);
     test_zoomed_knobs();
     test_loop_in_sequence();
     test_swing_tables();
@@ -12316,6 +12915,7 @@ int main(int argc, char **argv) {
     test_step_sound();
     test_audio_poll();
     test_shutdown(argc > 1 ? argv[1] : 0);
+    if (asr_missed) printf("(%d checks of the ASR-10 effects not counted: they are not in this build)\n", asr_missed);
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

@@ -412,7 +412,7 @@ static int guess_bars(double seconds) {
 }
 
 static double seq_bpm(const struct os *s) {
-    return s->seq.sequence[s->seq.current].tempo10 / 10.0;
+    return seq_tempo(&s->seq) / 10.0;
 }
 
 void warp_open(struct os *s) {

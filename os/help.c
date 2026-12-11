@@ -6,6 +6,7 @@
 #include "lcd.h"
 #include "os.h"
 #include "helper_sprite.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -84,8 +85,11 @@ static const struct {
      "Sixteen tracks a bank. Pick a track: a pad (its strip in this bank), or - and + (the "
      "track before or after, on into the next bank). PAD BANK: the next sixteen.\n"
      "Slider: level (it takes over once it reaches the value). Wheel: pan.\n"
-     "B1 Mute.\nB2 Solo.\nB3 FX Sends: each track's sends to the Track/Mixer effects. There, "
-     "Shift+B3: the channel's Insert Effects.\f"
+     "B1 Mute.\nB2 Solo.\n"
+     "FX Routing SIMPLE (the default): K1-K3 send the track to sends A, B and C (set "
+     "on the Effects page, KNOB FX). B3 <EQ>: K1-K3 are the EQ instead; again: the sends.\n"
+     "Shift+B1: on the sends, Reset Send (every track's sends to 0); on the EQ, Reset EQ.\n"
+     "CLASSIC: K1-K3 the EQ; B3 FX Sends, and there Shift+B3 the Insert Effects.\f"
      "Hidden keys:\n"
      "Shift+B1 Reset EQ.\n"
      "Shift+B2 MIDI CC on/off.\n"
@@ -309,7 +313,8 @@ static const struct {
     {OS_TC, -1, "Timing Correct",
      "Note value and Swing for recording, Shift timing to push notes early or late.\n"
      "Move Existing: corrects notes already recorded over the range; press pads to pick which.\n"
-     "K1 Swing, K2 Shift amount, K3 the Move Existing track.\f"
+     "K1 Swing, K2 Shift amount, K3 the Move Existing track.\n"
+     "Track: left of 1 is ALL TRACKS: Move Existing corrects every track at once.\f"
      "Shift+Pad 10 turns Timing Correct off and back on.\n"
      "Shift+Pad 14 opens this page."},
     {OS_METRO, -1, "Metronome",
@@ -377,6 +382,9 @@ static const struct {
      "On those fields B2 is <Learn>: press it, then the pedal. Its channel, CC and polarity "
      "are set from that one press.\n"
      "The bottom line shows what the pedal last sent, to check it is getting through.\f"
+     "Tempo Source: SEQUENCE (to start): each sequence plays at its own BPM. MASTER: every "
+     "sequence plays at Master BPM, set here or with the main page's BPM (it reads (MST)); "
+     "change it while playing.\f"
      "<CC>: Mixer CC, the mixer under MIDI CC.\n"
      "<Notes>: the note each pad sends and answers to. <Learn> on either listens for one."},
     {OS_CCMAP, -1, "CC Map",
@@ -396,10 +404,27 @@ static const struct {
      "Octave), or SCALE (a scale from its Root and Octave; 35 scales). <Apply> sets them."},
     {OS_PRINT, -1, "Print Effects",
      "One effect printed onto a pad's sound: reverb on a snare, delay on a hat.\n"
-     "Category, then Effect. K1-K3 its controls. Tail: AUTO or a time.\f"
-     "<Play> hears it first. <Print> replaces the pad's sound; the original stays in memory "
+     "CATEGORY (ASR-10 first), then EFFECT. K1-K3 the controls shown, the slider the one under "
+     "the cursor. SHIFT + B2 / B3: the controls' pages. TAIL: AUTO or a time.\f"
+     "<PLAY> hears it first. <PRINT> replaces the pad's sound; the original stays in memory "
      "and Shift + - undoes it.\n"
      "Tip: the EQ category has curves for kick, snare, hats, claps, toms and 808s."},
+    {OS_INFX, 1, "Effects",
+     "FX Routing SIMPLE. KNOB FX again: TRACK/SEND, INSERT, INPUT in turn.\n"
+     "TRACK/SEND: the effect on each of sends A, B and C. Send tracks to them on the mixer: "
+     "K1, K2, K3. B3 <MIXER> goes there.\n"
+     "INSERT: eight rows, per track or per pad (turn the TRACK / PAD head). A track or pad on "
+     "the left (one may have several rows; they run top to bottom), its effect on the right. "
+     "Per pad: hit a pad with the cursor on a row to give it that pad.\f"
+     "INPUT: up to three effects on the input, heard and recorded. FX turns them on; IN "
+     "picks the input.\n"
+     "On a row: CATEGORY picks the kind (ASR-10 first), the wheel on the row the effect, "
+     "K1-K3 its controls, the slider the one under the cursor.\n"
+     "<PAGE>, or SHIFT + B2 / B3: the next three controls.\n"
+     "B1 <CLEAR>: the row, once you say yes.\n"
+     "More than one reverb on the inserts asks first: it is allowed, but costs CPU.\n"
+     "The nine-effect pages with presets: FX Routing CLASSIC, Additional Settings.\n"
+     "ASR-10 Look OFF (Additional Settings): these pages in the MPC's colours, not purple."},
     {OS_INFX, -1, "Input Effects",
      "Nine effects, used three ways (Type). They start off and empty at power-on.\n"
      "INPUT: a chain on the input, heard and recorded.\n"
@@ -411,7 +436,9 @@ static const struct {
      "TRACK/MIXER starts on USER TEMPLATE: nine blank sends to make your own. Save it as "
      "TRACK FX on Save/Load.\f"
      "<Select> moves through the effects; Effect # sets one; K1-K3 its controls.\n"
-     "INPUT and PAD: one reverb and one delay at most.\f"
+     "INPUT and PAD: one reverb and one delay at most (the ASR-10 effects: no limit).\n"
+     "Effect #: ours, then the 50 ASR-10 effects. Those have more controls: 3 a page, Shift + "
+     "B2/B3 turn it (or the wheel walks on).\f"
      "Wah Pedal: the mod wheel, or the slider with the cursor on Pedal.\n"
      "Input: INST L for a guitar or bass straight into the left input: mono, with Gain "
      "(0-30 dB) and Brt (Bright: puts back the treble a passive pickup loses). A buffer pedal "
@@ -432,9 +459,10 @@ static const struct {
      "Getting here: SHIFT + Pad 9 (the mixer), a pad to pick the track, B3 (FX Sends), "
      "then SHIFT + B3. B1 <Back>: FX Sends.\n"
      "B3 <Add>: an insert at the end of this track's chain (an EQ to start). B2 <Remove>: the "
-     "one shown.\f"
+     "one shown.\n"
+     "Category ASR-10 (after AMP): the ASR-10 effects, 4 slots each; Shift + B2/B3 page their controls.\f"
      "Insert slots: there are 8, shared by every track. Each effect uses as many as it costs "
-     "to run, shown after its name, e.g. ASR HALL (4):\n"
+     "to run, shown after its name, e.g. MPC HALL (4):\n"
      "1 slot: EQs, compressors, the gate, most drives, the Juno chorus, flanger, wahs, the "
      "speaker.\n"
      "2 slots: amps, phasers, the Uni-Vibe, delays, the Vinyl Sim, the MFC42.\n"
@@ -442,7 +470,7 @@ static const struct {
      "So a reverb takes 4 of the 8 at once (Slots: 4/8 used): two reverbs fill them all; one "
      "reverb leaves room for an amp and two EQs. The bottom line shows what the one shown uses "
      "and what is left.\n"
-     "An effect that does not fit is not taken: it says what it needs, e.g. ASR HALL needs 4 "
+     "An effect that does not fit is not taken: it says what it needs, e.g. MPC HALL needs 4 "
      "slots: 3 left. Remove one, or choose a lighter effect.\f"
      "Why slots: every insert runs all the time, live. The slots cap what the inserts can "
      "cost, whatever is chosen. (Many heavy voices and sends add load of their own.)\n"
@@ -490,7 +518,10 @@ static const struct {
      "selects its row only. - and + step Now. B1 <Insert> puts a note in (full level); on a "
      "note it reads <Delete>.\f"
      "Shift + wheel moves Now a tick at a time. On a note, Shift + B1 <Ghost> makes it soft (48), "
-     "<Full> puts it back to 127. B2/B3 a page."},
+     "<Full> puts it back to 127. B2/B3 a page.\f"
+     "- and + stop on any note between the steps (one played off the grid) and pick its row.\n"
+     "Shift + B2 <Nudge> on a note: the wheel sets the ticks, - EARLIER, + LATER; B3 <Do it>.\n"
+     "Shift + B3: 8 pads, taller rows (the half the selected row is in), or back to 16."},
     {OS_WARP, -1, "Warp",
      "Changes the selected pad's length and pitch apart. K1 length, K2 pitch, K3 fine.\n"
      "Bars: how long the loop is, for its BPM. <Seq BPM> fits it to the sequence.\f"
@@ -502,20 +533,21 @@ static const struct {
      "INTELL: splices chosen by the sound; QUAL how many samples go in or out at a time, WIDTH "
      "the crossfade. 90 and 90 suit most things. <GO> puts it on the pad."},
     {OS_PREFS, -1, "Additional Settings",
-     "Five pages, B3 to the next. Page 1, Lights and Controls.\n"
+     "Four pages (B3), by category. 1: Lights and Screen, Sequencer, Knobs and Wheel. "
+     "2: Recording Preferences, Sampling. 3: USB Audio, Effects. 4: Pads and Display, Sound Reader.\n"
      "Button lights: red, white, pink or off. Pad lights: blue, red, white or off; lit pads dim "
      "while pressed, more with pressure.\n"
-     "Pad Bright: how bright the pads light, 1 to 6 (full, to start). On the pages that work "
-     "on one pad (Sample, Loop, Zones, Warp, the browser, recording, Pad FX) the selected pad is lit white (amber among white pads), never under half "
-     "brightness, with a sound on it or not.\n"
-     "Lit Pads: ALL (to start): Pad Lights lights every pad. WITH SOUND: only the pads of the "
-     "bank shown that have a sound. Where a pad is not its own sound (a MIDI track, 16 Levels, "
-     "the mixer's and Track Mute's banks of tracks) every pad lights.\n"
-     "Backlight: the light behind the display, 1 (dim) to 6 (full, to start). The stock system "
-     "gets its own brightness back when the MPC 600 S ends.\n"
-     "Screen: the colours of other machines. Layout: DEFAULT or 2000XL.\f"
      "Pad Thresh: the lightest pad hit that counts (1-60, 30 to start). Raise it if pads "
      "trigger by themselves.\n"
+     "Screen: the colours of other machines. Layout: DEFAULT or 2000XL.\f"
+     "Sequencer Res: the machine the timing and swing are taken from. MPC 3000, MPC60 and "
+     "MPC 2000: 96 PPQN, swing 50-75. MPC 3000 moves in 2-tick steps at 1/16; MPC60 in 1-tick "
+     "steps, as measured from its grooves; the 2000 rounds its swing down. SP12: 24 PPQN, "
+     "swing 50, 54, 58, 63, 67, 71, as measured from SP-1200 grooves.\n"
+     "Start BPM, Start Bars, Start TC and Start Swing: the tempo, the length of every "
+     "sequence, Timing Correct and swing the MPC 600 S starts with at power-on.\n"
+     "Track Mute: NEXT NOTE (to start): a mute lets the sound end, an unmute waits for the "
+     "track's next note. AT ONCE: a mute or unmute is heard at once.\f"
      "Knob Mode: how K1-K3 and the slider take over a value.\n"
      "CATCH (to start): nothing moves until the knob reaches the value.\n"
      "JUMP: the value goes to where the knob is, at once.\n"
@@ -523,16 +555,39 @@ static const struct {
      "ends of its travel.\n"
      "Wheel Turn: VALUE (to start): the turn changes the value, SHIFT + turn moves the cursor "
      "(as the push does). FIELD: the turn moves the cursor, SHIFT + turn changes the value.\f"
-     "Page 2, Sequencer.\n"
-     "Sequencer Res: the machine the timing and swing are taken from. MPC 3000, MPC60 and "
-     "MPC 2000: 96 PPQN, swing 50-75. MPC 3000 moves in 2-tick steps at 1/16; MPC60 in 1-tick "
-     "steps, as measured from its grooves; the 2000 rounds its swing down. SP12: 24 PPQN, "
-     "swing 50, 54, 58, 63, 67, 71, as measured from SP-1200 grooves.\n"
-     "Start BPM, Start Bars, Start TC and Start Swing: the tempo, the length of every "
-     "sequence, Timing Correct and swing the MPC 600 S starts with at power-on.\f"
-     "Track Mute: NEXT NOTE (to start): a mute lets the sound end, an unmute waits for the "
-     "track's next note. AT ONCE: a mute or unmute is heard at once.\f"
-     "Page 3, Sound Reader.\n"
+     "Page 2. Recording Preferences: the settings every recording page starts with (Sample New Sound, "
+     "Audiotrack Record, Convert Sample, Resample, Live Looper). Changing one sets it on them "
+     "all; each page can still be changed on its own.\n"
+     "Sample Rate (29.76 kHz to start): the wheel steps the slider's rates (7, 11.02, 22.05, "
+     "26.04, 29.76, 44.1 kHz), then SET. On SET, push the wheel in to change the number to any "
+     "rate (half-kHz steps); push again when done.\f"
+     "Bit Rate (12 to start), Anti-Aliasing and Normalize (ON to start).\n"
+     "Input Thru: ALWAYS ON (to start) hears the input at power-on; OFF starts with it off, "
+     "to turn on by hand (Monitor on Sample New Sound).\n"
+     "Rec Mode: STEREO (to start), MONO LFT, MONO RGT or MONO LR. Convert Sample always "
+     "starts in MONO LR.\f"
+     "Loop Conv (Live Loop Conversion): IMMEDIATE converts a Live Looper take while its pass "
+     "is recorded, so it drops in at its own rate and bits a few ms after the pass. AFTER 1ST "
+     "LOOP drops the take in as recorded (44.1k, 16-bit) and converts it while it plays: the "
+     "converted one takes over from the next pass. Good for longer takes.\n"
+     "Root Auto-Detect: ON (to start) finds a sound's Root Note (S600 Main) when it is loaded "
+     "or recorded into an S600 program. OFF: it stays at C4.\f"
+     "Page 3. USB Audio Out: the master mix to a computer over USB.\n"
+     "Outs to DAW: ON (to start): with USB Indiv Out on, what is on each output (mono or a "
+     "pair, and its name) goes to the computer over USB MIDI, when it changes and at each Start. "
+     "LA DAW names its tracks from it. OFF: nothing extra is sent.\n"
+     "FX Routing: V2.2 (to start): KNOB FX opens the Effects page, the mixer's K1-K3 set sends "
+     "A-C. CLASSIC: the nine Track FX sends, FX Sends and Insert Effects as before 2.2.\n"
+     "ASR-10 Look: ON (to start): the Effects pages in the ASR-10's purple. OFF: in the screen "
+     "colours chosen.\f"
+     "Page 4. Pad Bright: how bright the pads light, 1 to 6 (full, to start). On the pages that work "
+     "on one pad (Sample, Loop, Zones, Warp, the browser, recording, Pad FX) the selected pad is lit white (amber among white pads), never under half "
+     "brightness, with a sound on it or not.\n"
+     "Lit Pads: ALL (to start): Pad Lights lights every pad. WITH SOUND: only the pads of the "
+     "bank shown that have a sound. Where a pad is not its own sound (a MIDI track, 16 Levels, "
+     "the mixer's and Track Mute's banks of tracks) every pad lights.\n"
+     "Backlight: the light behind the display, 1 (dim) to 6 (full, to start). The stock system "
+     "gets its own brightness back when the MPC 600 S ends.\f"
      "Reader: how every sound is played, for notes from now on.\n"
      "NATIVE (to start): held on the engine's own clock in MPC60 pitch steps; a sound whose "
      "rate is not the engine's gets tones that are not in it.\n"
@@ -566,31 +621,9 @@ static const struct {
      "and however hard, and when nothing plays; with the Out Filter in, a duller hiss.\n"
      "Resample records the machine's sound and plays the take through the machine again, a "
      "generation worse each time, as there. While FIXED is set the machine has the rate and "
-     "bits of every take: the recording pages show MACHINE for them, and takes are kept "
+     "bits of every take: the recording pages and page 2 show MACHINE for them, and takes are kept "
      "whole (44.1 kHz, 16 bits).\n"
-     "Clocked notes come out a third of a millisecond late. The metronome is not changed.\f"
-     "Page 4, Recording.\n"
-     "Loop Conv (Live Loop Conversion): IMMEDIATE converts a Live Looper take while its pass "
-     "is recorded, so it drops in at its own rate and bits a few ms after the pass. AFTER 1ST "
-     "LOOP drops the take in as recorded (44.1k, 16-bit) and converts it while it plays: the "
-     "converted one takes over from the next pass. Good for longer takes.\n"
-     "Root Auto-Detect: ON (to start) finds a sound's Root Note (S600 Main) when it is loaded "
-     "or recorded into an S600 program. OFF: it stays at C4.\f"
-     "Recording Starts With: the settings every recording page starts with (Sample New Sound, "
-     "Audiotrack Record, Convert Sample, Resample, Live Looper). Changing one sets it on them "
-     "all; each page can still be changed on its own.\n"
-     "Sample Rate (29.76 kHz to start): the wheel steps the slider's rates (7, 11.02, 22.05, "
-     "26.04, 29.76, 44.1 kHz), then SET. On SET, push the wheel in to change the number to any "
-     "rate (half-kHz steps); push again when done.\f"
-     "Bit Rate (12 to start), Anti-Aliasing and Normalize (ON to start).\n"
-     "Input Thru: ALWAYS ON (to start) hears the input at power-on; OFF starts with it off, "
-     "to turn on by hand (Monitor on Sample New Sound).\n"
-     "Rec Mode: STEREO (to start), MONO LFT, MONO RGT or MONO LR. Convert Sample always "
-     "starts in MONO LR.\f"
-     "Page 5, USB. USB Audio Out: the master mix to a computer over USB.\n"
-     "Outs to DAW: ON (to start): with USB Indiv Out on, what is on each output (mono or a "
-     "pair, and its name) goes to the computer over USB MIDI, when it changes and at each Start. "
-     "LA DAW names its tracks from it. OFF: nothing extra is sent."},
+     "Clocked notes come out a third of a millisecond late. The metronome is not changed."},
     {OS_DISK, -1, "Save/Load",
      "SAVE, LOAD or EXPORT. Types: project (everything), program, sample, settings, autoload "
      "(loaded at power-on), FX chain (the input chain), arp pattern (a USER step pattern), "
@@ -630,8 +663,10 @@ static const struct {
 
 static int section_of(const struct os *s, int screen) {
     for (int i = 0; i < NHELP; i++)
-        if (HELP[i].screen == screen &&
-            (HELP[i].record_page < 0 || HELP[i].record_page == (screen == OS_MULTI ? s->multi_page : s->record_page)))
+        if (screen == OS_INFX) { // SIMPLE's Effects page (1) or CLASSIC's
+            if (HELP[i].screen == screen && HELP[i].record_page == (s->fx_routing == ROUTE_RACK ? 1 : -1)) return i;
+        } else if (HELP[i].screen == screen &&
+                   (HELP[i].record_page < 0 || HELP[i].record_page == (screen == OS_MULTI ? s->multi_page : s->record_page)))
             return i;
     return -1;
 }
@@ -786,19 +821,29 @@ void help_frame(struct os *s, struct ui *u, const struct input *in) {
     int d = in->encoder;
     if (d) s->help_page = s->help_page + d < 0 ? 0 : s->help_page + d >= np ? np - 1 : s->help_page + d;
     if (s->help_page >= np) s->help_page = np - 1;
-    if (s->help_page > 0) lcd_text(u, 0, KEY_ROW, "<Prev>");
-    if (s->help_page + 1 < np) lcd_text(u, 20, KEY_ROW, "<Next>");
-    lcd_text(u, 10, KEY_ROW, "<Exit>");
+    int asr = lcd_look == LOOK_ASR; // an ASR-10 page's help: its look, its keys and heading in capitals
+    if (s->help_page > 0) lcd_text(u, 0, KEY_ROW, asr ? "<PREV>" : "<Prev>");
+    if (s->help_page + 1 < np) lcd_text(u, 20, KEY_ROW, asr ? "<NEXT>" : "<Next>");
+    lcd_text(u, 10, KEY_ROW, asr ? "<EXIT>" : "<Exit>");
     char title[48];
     snprintf(title, sizeof title, "Help:%s %d/%d", HELP[sec].title, s->help_page + 1, np);
-    lcd_rule(u, TITLE_ROW, title);
+    if (asr) {
+        for (char *c = title; *c; c++) *c = (char)toupper((unsigned char)*c);
+        int n = (int)strlen(title), col = n < LCD_COLS ? (LCD_COLS - n) / 2 : 0;
+        for (int c = 0; c < LCD_COLS; c++)
+            if (c < col - 1 || c > col + n) lcd_char(u, c, TITLE_ROW, '=', LCD_FG);
+        lcd_text(u, col, TITLE_ROW, title);
+    } else {
+        lcd_rule(u, TITLE_ROW, title);
+    }
     const struct help_page *pg = &pages[s->help_page];
     for (int i = 0; i < pg->n; i++) {
         if (pg->small) lcd_small_text(u, LCD_X, SMALL_Y + i * 10, pg->line[i], LCD_FG);
         else lcd_text(u, 0, 3 + i, pg->line[i]);
     }
     draw_helper(u, clock_ms(u));
-    lcd_rule(u, BOTTOM_ROW, 0);
+    if (asr) for (int c = 0; c < LCD_COLS; c++) lcd_char(u, c, BOTTOM_ROW, '=', LCD_FG);
+    else lcd_rule(u, BOTTOM_ROW, 0);
     ui_wake(u, 140); // she keeps moving
 }
 

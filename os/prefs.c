@@ -15,10 +15,11 @@ static const int PPQN[SEQ_RES_COUNT] = {96, 96, 24, 96};
 // The order the wheel shows them in (the MPC60 was added after the others were saved as numbers).
 static const char *const LOOP_CONV[LOOP_CONVS] = {"IMMEDIATE", "AFTER 1ST LOOP"};
 static const int RES_ORDER[SEQ_RES_COUNT] = {SEQ_RES_MPC3000, SEQ_RES_MPC60, SEQ_RES_MPC2000, SEQ_RES_SP1200};
-// The settings' fields, in the order they were added (the pages are further down).
+// The settings' fields, in the order they were added (the pages are further down): upstream's,
+// then the fork's.
 enum { PF_BUTTONS, PF_PADS, PF_THRESH, PF_SCREEN, PF_LAYOUT, PF_RES, PF_USBOUT, PF_BPM, PF_BARS, PF_TC, PF_SWING,
        PF_LOOPCONV, PF_AUTOROOT, PF_RATE, PF_BITS, PF_AA, PF_NORM, PF_THRU, PF_MODE, PF_KNOB, PF_MUTE,
-       PF_OUTSDAW, PF_WHEEL,
+       PF_OUTSDAW, PF_ROUTING, PF_WHEEL, PF_ASRLOOK,
        PF_READER, PF_MACHINE, PF_CLOCK, PF_MBITS, PF_INFILT, PF_NOISE, PF_OUTFILT,
        PF_BACKLIGHT, PF_LITPADS, PF_OUTNOISE, PF_PADBRIGHT, PF_EMPH, PF_PITCH, PF_FIELDS };
 static const char *const READERS[READER_MODES] = {"NATIVE", "VARIABLE", "FIXED"};
@@ -167,6 +168,8 @@ static void change(struct os *s, int f, int d, int shift) {
     case PF_PADBRIGHT: s->pad_bright = clampi(s->pad_bright + d, 1, PAD_BRIGHT_LEVELS); return;
     case PF_BACKLIGHT: s->backlight = clampi(s->backlight + d, 1, PANEL_BACKLIGHT_LEVELS); return;
     case PF_LITPADS: s->lit_pads = clampi(s->lit_pads + d, 0, LIT_PADS - 1); return;
+    case PF_ASRLOOK: s->asr_look_off = d < 0; return; // ON (to start): the Effects pages in the ASR-10's purple
+    case PF_ROUTING: rack_routing(s, d > 0 ? ROUTE_CLASSIC : ROUTE_RACK); return; // SIMPLE (to start) or CLASSIC
     case PF_WHEEL: s->wheel_fields = d > 0; return; // VALUE (to start): SHIFT + turn moves the cursor; FIELD: the turn does
     case PF_MUTE: // NEXT NOTE (to start) or AT ONCE
         pthread_mutex_lock(&s->seq.lock);
@@ -178,57 +181,55 @@ static void change(struct os *s, int f, int d, int shift) {
     if (f >= PF_RATE) record_apply_start(s); // every recording page, now
 }
 
-// The pages: what is on each, in the order the cursor takes. A page is one subject, named by the
-// rule under its title. (The field numbers above are the order they were added in, and stay.)
-#define PF_PAGES 5
-#define PF_PAGE_MAX 10
-static const struct {
-    const char *subject;
-    int f[PF_PAGE_MAX + 1]; // -1 ends
-} PAGES[PF_PAGES] = {
-    {"Lights and Controls", {PF_BUTTONS, PF_PADS, PF_PADBRIGHT, PF_LITPADS, PF_BACKLIGHT, PF_SCREEN, PF_LAYOUT, PF_THRESH, PF_KNOB, PF_WHEEL, -1}},
-    {"Sequencer", {PF_RES, PF_BPM, PF_BARS, PF_TC, PF_SWING, PF_MUTE, -1}},
-    {"Sound Reader", {PF_READER, PF_MACHINE, PF_CLOCK, PF_MBITS, PF_PITCH, PF_EMPH, PF_INFILT, PF_NOISE, PF_OUTFILT, PF_OUTNOISE, -1}},
-    {"Recording", {PF_LOOPCONV, PF_AUTOROOT, PF_RATE, PF_BITS, PF_AA, PF_NORM, PF_THRU, PF_MODE, -1}},
-    {"USB", {PF_USBOUT, PF_OUTSDAW, -1}},
-};
-// Where each field is on its page: row, and the column of its value.
-static const struct {
-    int row, col;
-} AT[PF_FIELDS] = {
-    [PF_BUTTONS] = {4, 15}, [PF_PADS] = {5, 15},   [PF_PADBRIGHT] = {6, 15}, [PF_LITPADS] = {7, 15}, [PF_BACKLIGHT] = {8, 15}, [PF_SCREEN] = {9, 15}, [PF_LAYOUT] = {10, 15},
-    [PF_THRESH] = {11, 15}, [PF_KNOB] = {12, 15},  [PF_WHEEL] = {13, 15},
-    [PF_RES] = {5, 14},     [PF_BPM] = {7, 14},    [PF_BARS] = {8, 14},    [PF_TC] = {9, 14},        [PF_SWING] = {10, 14}, [PF_MUTE] = {12, 14},
-    [PF_READER] = {4, 12},  [PF_MACHINE] = {5, 12}, [PF_CLOCK] = {6, 12},  [PF_MBITS] = {7, 12},     [PF_PITCH] = {8, 12}, [PF_EMPH] = {9, 12}, [PF_INFILT] = {10, 12}, [PF_NOISE] = {11, 12}, [PF_OUTFILT] = {12, 12}, [PF_OUTNOISE] = {13, 12},
-    [PF_LOOPCONV] = {4, 10}, [PF_AUTOROOT] = {5, 17}, [PF_RATE] = {7, 14}, [PF_BITS] = {8, 14},      [PF_AA] = {9, 14},     [PF_NORM] = {10, 14}, [PF_THRU] = {11, 14}, [PF_MODE] = {12, 14},
-    [PF_USBOUT] = {4, 15},  [PF_OUTSDAW] = {5, 15},
-};
+// The pages, by category: a heading (in the big font, so the categories stand out), then
+// its settings in the small font, in the order the cursor goes. -1 ends a category's fields.
+// Pages 1 to 3 are upstream's as they are; page 4 is the fork's.
+#define PF_HEAD(name) {-2, name}
+struct pf_line { int f; const char *text; };
+static const struct pf_line PAGE1[] = {
+    PF_HEAD("Lights and Screen"), {PF_BUTTONS, 0}, {PF_PADS, 0}, {PF_THRESH, 0}, {PF_SCREEN, 0}, {PF_LAYOUT, 0},
+    PF_HEAD("Sequencer"), {PF_RES, 0}, {PF_BPM, 0}, {PF_BARS, 0}, {PF_TC, 0}, {PF_SWING, 0}, {PF_MUTE, 0},
+    PF_HEAD("Knobs and Wheel"), {PF_KNOB, 0}, {PF_WHEEL, 0}, {-1, 0}};
+static const struct pf_line PAGE2[] = {
+    PF_HEAD("Recording Preferences"), {PF_RATE, 0}, {PF_BITS, 0}, {PF_AA, 0}, {PF_NORM, 0}, {PF_THRU, 0}, {PF_MODE, 0},
+    PF_HEAD("Sampling"), {PF_LOOPCONV, 0}, {PF_AUTOROOT, 0}, {-1, 0}};
+static const struct pf_line PAGE3[] = {
+    PF_HEAD("USB Audio"), {PF_USBOUT, 0}, {PF_OUTSDAW, 0},
+    PF_HEAD("Effects"), {PF_ROUTING, 0}, {PF_ASRLOOK, 0}, {-1, 0}};
+static const struct pf_line PAGE4[] = {
+    PF_HEAD("Pads and Display"), {PF_PADBRIGHT, 0}, {PF_LITPADS, 0}, {PF_BACKLIGHT, 0},
+    PF_HEAD("Sound Reader"), {PF_READER, 0}, {PF_MACHINE, 0}, {PF_CLOCK, 0}, {PF_MBITS, 0}, {PF_PITCH, 0}, {PF_EMPH, 0},
+    {PF_INFILT, 0}, {PF_NOISE, 0}, {PF_OUTFILT, 0}, {PF_OUTNOISE, 0}, {-1, 0}};
+#define PF_PAGES 4
+static const struct pf_line *const PAGES[PF_PAGES] = {PAGE1, PAGE2, PAGE3, PAGE4};
 
 // A field that is there as things are set. The machine's fields are Reader FIXED's; with FIXED the
 // machine has the rate and bits of every take, so the recording ones for them are not.
 static int field_shown(const struct os *s, int f) {
     if (f == PF_MACHINE || f == PF_CLOCK || f == PF_MBITS || f == PF_INFILT || f == PF_NOISE || f == PF_OUTFILT || f == PF_OUTNOISE || f == PF_EMPH || f == PF_PITCH) return s->reader == READER_FIXED;
     if (f == PF_RATE || f == PF_BITS || f == PF_AA) return s->reader != READER_FIXED;
+    if (f == PF_ASRLOOK) return fx_has_asr(); // the look of effects this build may not have
     return 1;
 }
 
-static int page_of(int f) {
-    for (int p = 0; p < PF_PAGES; p++)
-        for (int i = 0; PAGES[p].f[i] >= 0; i++)
-            if (PAGES[p].f[i] == f) return p;
-    return 0;
-}
-
-// The fields of a page that are shown, in order; how many.
+// The fields of a page that are shown, in the cursor's order; how many.
 static int page_fields(const struct os *s, int page, int *list) {
     int n = 0;
-    for (int i = 0; PAGES[page].f[i] >= 0; i++)
-        if (field_shown(s, PAGES[page].f[i])) list[n++] = PAGES[page].f[i];
+    for (const struct pf_line *l = PAGES[page]; l->f != -1; l++)
+        if (l->f >= 0 && field_shown(s, l->f)) list[n++] = l->f;
     return n;
 }
 
+// The page a field is on: 0 to 3 (Settings 1 to 4).
+static int page_of(int f) {
+    for (int p = 0; p < PF_PAGES; p++)
+        for (const struct pf_line *l = PAGES[p]; l->f != -1; l++)
+            if (l->f == f) return p;
+    return 0;
+}
+
 void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
-    int page = page_of(s->cursor_prefs), list[PF_PAGE_MAX], count;
+    int page = page_of(s->cursor_prefs), list[PF_FIELDS];
     if (input_down(in, IN_B1)) { // <MIDI>: back to MIDI Settings
         s->screen = OS_MIDI;
         s->rate_edit = 0;
@@ -237,12 +238,12 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     if (input_down(in, IN_B3)) { // <Page 2> and on, round to <Page 1>
         page = (page + 1) % PF_PAGES;
-        s->cursor_prefs = PAGES[page].f[0];
+        page_fields(s, page, list);
+        s->cursor_prefs = list[0];
         s->rate_edit = 0;
         ui_wake(u, 1);
     }
-    count = page_fields(s, page, list);
-    int at = 0;
+    int count = page_fields(s, page, list), at = 0;
     for (int i = 0; i < count; i++)
         if (list[i] == s->cursor_prefs) at = i;
     s->cursor_prefs = list[at]; // (a field that has just gone: the page's first)
@@ -260,29 +261,24 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
         s->fx_save_at = (s->frame_ms ? s->frame_ms : 1) + 1500; // with the other settings, in a moment
         ui_wake(u, 1);
     }
-    count = page_fields(s, page, list); // (the Reader may just have changed)
-    char v[32];
+    char v[40];
     lcd_text(u, 0, KEY_ROW, "<MIDI>");
-    static const char *const NEXT[PF_PAGES] = {"<Page 2>", "<Page 3>", "<Page 4>", "<Page 5>", "<Page 1>"};
+    static const char *const NEXT[PF_PAGES] = {"<Page 2>", "<Page 3>", "<Page 4>", "<Page 1>"};
     lcd_text(u, 18, KEY_ROW, NEXT[page]);
-    snprintf(v, sizeof v, "Additional Settings %d", page + 1);
-    lcd_rule(u, TITLE_ROW, v);
-    lcd_rule(u, 3, PAGES[page].subject);
-    lcd_rule(u, BOTTOM_ROW, 0);
-    const char *labels[PF_FIELDS] = {"Button Lights:", "Pad Lights:", "Pad Thresh:", "Screen:", "Layout:", "", "USB Audio Out:", "Start BPM:", "Start Bars:",
-                                     "Start TC:", "Start Swing:", "Loop Conv:", "Root Auto-Detect:", "Sample Rate:", "Bit Rate:", "Anti-Aliasing:",
-                                     "Normalize:", "Input Thru:", "Rec Mode:", "Knob Mode:", "Track Mute:",
-                                     "Outs to DAW:", "Wheel Turn:", "Reader:", "Machine:", "Clock:", "Bits:", "In Filter:", "In Noise:", "Out Filter:", "Backlight:", "Lit Pads:", "Out Noise:", "Pad Bright:", "Emphasis:", "Pitch:"};
-    char pbright[8];
+    snprintf(v, sizeof v, "SETTINGS %d/%d", page + 1, PF_PAGES);
+    lcd_small_text(u, LCD_X + 9 * CELL_W - 6, 5, v, LCD_FG);
+    const char *labels[PF_FIELDS] = {"Button Lights", "Pad Lights", "Pad Thresh", "Screen", "Layout", "Sequencer Res", "USB Audio Out", "Start BPM", "Start Bars",
+                                     "Start TC", "Start Swing", "Loop Conv", "Root Auto-Detect", "Sample Rate", "Bit Rate", "Anti-Aliasing",
+                                     "Normalize", "Input Thru", "Rec Mode", "Knob Mode", "Track Mute",
+                                     "Outs to DAW", "FX Routing", "Wheel Turn", "ASR-10 Look",
+                                     "Reader", "Machine", "Clock", "Bits", "In Filter", "In Noise", "Out Filter", "Backlight", "Lit Pads", "Out Noise", "Pad Bright", "Emphasis", "Pitch"};
+    char bpm[12], sw[8], bars[8], thresh[8], rate[16], bits[8], res[24], clock[12], mbits[8], light[8], pbright[8], noise[12], hiss[12];
     snprintf(pbright, sizeof pbright, "%d", s->pad_bright);
-    char bpm[12], sw[8], bars[8], thresh[8], rate[16], bits[8], clock[12], mbits[8], light[8];
     snprintf(light, sizeof light, "%d", s->backlight);
-    char noise[12];
     if (s->machine_compand) snprintf(mbits, sizeof mbits, "8 COMP");
     else snprintf(mbits, sizeof mbits, "%d", s->reader_bits);
     if (s->machine_noise) snprintf(noise, sizeof noise, "-%d dB", s->machine_noise);
     else snprintf(noise, sizeof noise, "OFF");
-    char hiss[12];
     if (s->machine_hiss) snprintf(hiss, sizeof hiss, "-%d dB", s->machine_hiss);
     else snprintf(hiss, sizeof hiss, "OFF");
     snprintf(clock, sizeof clock, "%d.%d kHz", s->reader_clock / 1000, s->reader_clock % 1000 / 100);
@@ -291,49 +287,64 @@ void prefs_frame(struct os *s, struct ui *u, const struct input *in) {
     snprintf(bpm, sizeof bpm, "%d.%d", s->start_bpm10 / 10, s->start_bpm10 % 10);
     snprintf(sw, sizeof sw, "%d%%", seq_swing_step(&s->seq, s->start_swing, 0));
     snprintf(bits, sizeof bits, "%d", s->start_bits);
+    snprintf(res, sizeof res, "%s", RES[s->seq.res]);
     int r = s->start_rate;
     if (s->rate_edit) snprintf(rate, sizeof rate, ">%d.%02d kHz", r / 1000, r % 1000 / 10); // being changed
     else if (s->start_rate_set) snprintf(rate, sizeof rate, "SET %d.%02dk", r / 1000, r % 1000 / 10);
     else snprintf(rate, sizeof rate, "%d.%02d kHz", r / 1000, r % 1000 / 10);
     const char *values[PF_FIELDS] = {BUTTONS[s->button_lights], PADS[s->pad_lights], thresh, lcd_scheme_name(s->screen_scheme),
-                                     lcd_layout_name(s->layout), RES[s->seq.res], s->usb_out ? "ON" : "OFF", bpm, bars, seq_tc_name(s->start_tc), sw, LOOP_CONV[s->loop_conv], s->auto_root ? "ON" : "OFF", rate, bits,
+                                     lcd_layout_name(s->layout), res, s->usb_out ? "ON" : "OFF", bpm, bars, seq_tc_name(s->start_tc), sw, LOOP_CONV[s->loop_conv], s->auto_root ? "ON" : "OFF", rate, bits,
                                      s->start_aa ? "ON" : "OFF", s->start_norm ? "ON" : "OFF",
                                      s->start_thru ? "ALWAYS ON" : "OFF", MODES[s->start_mode], KNOB_NAMES[s->knob_mode],
                                      s->seq.mute_next ? "NEXT NOTE" : "AT ONCE", s->outs_daw ? "ON" : "OFF",
-                                     s->wheel_fields ? "FIELD" : "VALUE", READERS[s->reader], machine_preset(s) < 0 ? "CUSTOM" : MACHINES[machine_preset(s)].name, clock, mbits,
+                                     s->fx_routing == ROUTE_RACK ? "V2.2" : "CLASSIC", s->wheel_fields ? "FIELD" : "VALUE", s->asr_look_off ? "OFF" : "ON",
+                                     READERS[s->reader], machine_preset(s) < 0 ? "CUSTOM" : MACHINES[machine_preset(s)].name, clock, mbits,
                                      INFILT[s->machine_in], noise, s->machine_out ? "ON" : "OFF", light, LIT[s->lit_pads], hiss, pbright, s->machine_emph ? "ON" : "OFF", s->machine_interp ? "SMOOTH" : "STEPPED"};
-    for (int i = 0; i < count; i++) {
-        int f = list[i];
-        lcd_text(u, 0, AT[f].row, labels[f]);
-        snprintf(v, sizeof v, " %s ", values[f]);
-        if (s->cursor_prefs == f) lcd_inverse(u, AT[f].col, AT[f].row, v);
-        else lcd_text(u, AT[f].col, AT[f].row, v);
-    }
-    if (page == 1) { // the resolution, and under it the machine whose timing and swing it is taken from (the setting)
-        snprintf(v, sizeof v, "Sequencer Res: %dPPQN", PPQN[s->seq.res]);
-        lcd_text(u, 0, 4, v);
-    } else if (page == 2) {
-        static const char *const ABOUT[READER_MODES][4] = {
-            {"NATIVE: every sound held", "on the engine's 44.1 kHz", "clock, in MPC60 pitch", "steps. As before."},
-            {"VARIABLE: a DAC clocked at", "each sound's rate times", "its pitch: no aliasing up,", "the DAC's images down."},
-            {"", "", "", ""}}; // (FIXED: the machine's fields are there)
-        for (int i = 0; i < 4 && s->reader != READER_FIXED; i++) lcd_text(u, 0, 6 + i, ABOUT[s->reader][i]);
-    } else if (page == 3) {
-        if (s->reader != READER_FIXED) {
-            lcd_rule(u, 6, "Recording Starts With");
-        } else { // the machine has them: said, not set
-            static const int HAS[3] = {PF_RATE, PF_BITS, PF_AA};
-            for (int i = 0; i < 3; i++) {
-                lcd_text(u, 0, AT[HAS[i]].row, labels[HAS[i]]);
-                lcd_text(u, AT[HAS[i]].col + 1, AT[HAS[i]].row, "MACHINE");
-            }
+    // Small lines: 10 pixels apart, the values in a column of their own; a note after some.
+    const int vx = LCD_X + 17 * 6; // past the longest label
+    int y = CELL_H + 2;
+    for (const struct pf_line *l = PAGES[page]; l->f != -1; l++) {
+        if (l->f == -2) {
+            if (y > CELL_H + 2) y += 3;
+            lcd_rule_y(u, y, l->text);
+            y += CELL_H + 2;
+            continue;
         }
-    } else if (page == 4) {
-        lcd_text(u, 0, 7, "ON: what is on each output");
-        lcd_text(u, 0, 8, "goes to the DAW over USB");
-        lcd_text(u, 0, 9, "MIDI (LA DAW names its");
-        lcd_text(u, 0, 10, "tracks from it).");
-        lcd_text(u, 0, 11, "OFF: nothing is sent.");
+        int f = l->f;
+        if (!field_shown(s, f)) {
+            if (f != PF_RATE && f != PF_BITS && f != PF_AA) continue; // the machine's fields: Reader FIXED's only
+            lcd_small_text(u, LCD_X, y, labels[f], LCD_FG); // the machine has them: said, not set
+            lcd_small_text(u, vx, y, " MACHINE ", LCD_FG);
+            y += 10;
+            continue;
+        }
+        lcd_small_text(u, LCD_X, y, labels[f], LCD_FG);
+        snprintf(v, sizeof v, " %s ", values[f]);
+        int w = (int)strlen(v) * 6;
+        if (s->cursor_prefs == f) {
+            lcd_fill(u, vx - 1, y - 2, w + 1, 11, LCD_FG);
+            lcd_small_text(u, vx, y, v, LCD_BG);
+        } else {
+            lcd_small_text(u, vx, y, v, LCD_FG);
+        }
+        const char *note = 0, *note2 = 0;
+        char nb[40];
+        if (f == PF_RES) snprintf(nb, sizeof nb, "%d PPQN", PPQN[s->seq.res]), note = nb;
+        if (f == PF_WHEEL) note = s->wheel_fields ? "SHIFT+turn: the value" : "SHIFT+turn: next field";
+        if (f == PF_ASRLOOK) note = s->asr_look_off ? "Effects pages in the MPC's colours" : "Effects pages in the ASR-10's purple";
+        if (f == PF_OUTSDAW) note = "ON: the outputs' names go to the DAW";
+        if (f == PF_ROUTING) note = s->fx_routing == ROUTE_RACK ? "Mixer K1-K3: sends A-C (Effects page)" : "Track FX: KNOB FX's nine sends";
+        if (f == PF_READER) {
+            static const char *const ABOUT[READER_MODES][2] = {
+                {"Every sound on the engine's 44.1 kHz clock,", "in MPC60 pitch steps. As before."},
+                {"A DAC clocked at each sound's rate times its", "pitch: no aliasing up, its images down."},
+                {"Every sound as this machine would play it:", 0}};
+            note = ABOUT[s->reader][0], note2 = ABOUT[s->reader][1];
+        }
+        if (note && f != PF_RES) y += 10, lcd_small_text(u, LCD_X + 12, y, note, LCD_FG);
+        else if (note) lcd_small_text(u, vx + w + 6, y, note, LCD_FG);
+        if (note2) y += 10, lcd_small_text(u, LCD_X + 12, y, note2, LCD_FG);
+        y += 10;
     }
 }
 
@@ -368,35 +379,56 @@ void prefs_pad_lights(struct os *s, struct ui *u) {
 }
 
 void prefs_save_line(const struct os *s, char *b, size_t n) {
-    snprintf(b, n, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,1,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", s->button_lights, s->pad_lights, s->seq.res,
+    // Upstream's fields as upstream writes them; then, after a ';', the fork's. Upstream's reader
+    // stops at the ';', so a file goes between the two and each keeps what it knows.
+    snprintf(b, n, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,1,%d,%d,%d;%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", s->button_lights, s->pad_lights, s->seq.res,
              s->screen_scheme, s->start_bpm10, s->start_tc, s->start_swing, s->start_bars, s->inst_gain, s->inst_bright,
              s->pad_threshold, s->loop_conv, s->start_rate, s->start_bits, s->start_aa, s->start_norm, s->start_thru, s->start_mode,
-             s->auto_root, s->knob_mode, s->usb_out, s->layout, s->usb_outs, s->outs_by_track, s->outs_keep, s->outs_layout, s->seq.mute_next, s->outs_daw, s->wheel_fields, s->backlight, s->lit_pads, s->reader, s->reader_clock, s->reader_bits, s->machine_in, s->machine_noise,
+             s->auto_root, s->knob_mode, s->usb_out, s->layout, s->usb_outs, s->outs_by_track, s->outs_keep, s->outs_layout, s->seq.mute_next, s->outs_daw, s->wheel_fields, s->fx_routing == ROUTE_CLASSIC ? 2 : 1, s->asr_look_off ? 2 : 1,
+             s->backlight, s->lit_pads, s->reader, s->reader_clock, s->reader_bits, s->machine_in, s->machine_noise,
              s->machine_out, s->machine_compand, s->machine_hiss, s->pad_bright, s->machine_emph, s->machine_interp);
 }
 
+// The fork's fields, in the order they were added: w[0] to w[n - 1].
+#define PF_FORK 13
+static void load_fork(struct os *s, const int *w, int n) {
+    if (n >= 1 && w[0] >= 1 && w[0] <= PANEL_BACKLIGHT_LEVELS) s->backlight = w[0]; // anything else: as it is
+    if (n >= 2) s->lit_pads = clampi(w[1], 0, LIT_PADS - 1);
+    if (n >= 10 && (w[9] == 0 || (w[9] >= MACHINE_NOISE_MIN && w[9] <= MACHINE_NOISE_MAX))) s->machine_hiss = w[9];
+    if (n >= 11 && w[10] >= 1 && w[10] <= PAD_BRIGHT_LEVELS) s->pad_bright = w[10];
+    if (n >= 13) s->machine_interp = w[12] != 0;
+    if (n >= 12) s->machine_emph = w[11] != 0;
+    if (n >= 9) s->machine_compand = w[8] != 0;
+    if (n >= 8) s->machine_in = clampi(w[5], 0, MACHINE_INS - 1), s->machine_out = w[7] != 0;
+    if (n >= 8 && (w[6] == 0 || (w[6] >= MACHINE_NOISE_MIN && w[6] <= MACHINE_NOISE_MAX))) s->machine_noise = w[6];
+    if (n >= 5) s->reader_bits = clampi(w[4], READER_BITS_MIN, 16);
+    if (n >= 4) s->reader = clampi(w[2], 0, READER_MODES - 1), s->reader_clock = clampi(w[3], READER_CLOCK_MIN, READER_CLOCK_MAX);
+}
+
 void prefs_load_line(struct os *s, const char *line) {
-    int v[43];
+    int v[30 + PF_FORK], w[PF_FORK];
     int got = sscanf(line, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3],
                      &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10], &v[11], &v[12], &v[13], &v[14], &v[15], &v[16], &v[17], &v[18],
                      &v[19], &v[20], &v[21], &v[22], &v[23], &v[24], &v[25], &v[26], &v[27], &v[28], &v[29], &v[30], &v[31],
                      &v[32], &v[33], &v[34], &v[35], &v[36], &v[37], &v[38], &v[39], &v[40], &v[41], &v[42]);
+    const char *fork = strchr(line, ';');
+    if (fork) {
+        load_fork(s, w, sscanf(fork + 1, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &w[0], &w[1], &w[2], &w[3], &w[4], &w[5], &w[6], &w[7], &w[8], &w[9], &w[10], &w[11], &w[12]));
+    } else if (got > 30 && (v[30] == 0 || v[30] > 2 || (got == 30 + PF_FORK && v[33] >= READER_CLOCK_MIN && v[33] <= READER_CLOCK_MAX))) {
+        // Saved by the fork before 2.2: its fields came straight after the first 30, where upstream's
+        // FX Routing and ASR-10 Look (each 1 or 2) are now. All 13 of them with a Clock where the
+        // Clock was, or a Backlight that is neither 1 nor 2: the fork's. (A shorter line with
+        // Backlight 1 or 2 is read as upstream's.)
+        load_fork(s, v + 30, got - 30);
+        got = 30;
+    }
     // Track Mute: as saved from 2.0K on (the ,1 at the end). Before, AT ONCE was saved whether
     // chosen or not, so those start at NEXT NOTE, the new default.
     if (got >= 29 && v[28] == 1) s->seq.mute_next = v[26] != 0;
     if (got >= 28) s->outs_daw = v[27] != 0;
     if (got >= 30) s->wheel_fields = v[29] != 0;
-    if (got >= 31 && v[30] >= 1 && v[30] <= PANEL_BACKLIGHT_LEVELS) s->backlight = v[30]; // anything else: as it is
-    if (got >= 32) s->lit_pads = clampi(v[31], 0, LIT_PADS - 1);
-    if (got >= 40 && (v[39] == 0 || (v[39] >= MACHINE_NOISE_MIN && v[39] <= MACHINE_NOISE_MAX))) s->machine_hiss = v[39];
-    if (got >= 41 && v[40] >= 1 && v[40] <= PAD_BRIGHT_LEVELS) s->pad_bright = v[40];
-    if (got >= 43) s->machine_interp = v[42] != 0;
-    if (got >= 42) s->machine_emph = v[41] != 0;
-    if (got >= 39) s->machine_compand = v[38] != 0;
-    if (got >= 38) s->machine_in = clampi(v[35], 0, MACHINE_INS - 1), s->machine_out = v[37] != 0;
-    if (got >= 38 && (v[36] == 0 || (v[36] >= MACHINE_NOISE_MIN && v[36] <= MACHINE_NOISE_MAX))) s->machine_noise = v[36];
-    if (got >= 35) s->reader_bits = clampi(v[34], READER_BITS_MIN, 16);
-    if (got >= 34) s->reader = clampi(v[32], 0, READER_MODES - 1), s->reader_clock = clampi(v[33], READER_CLOCK_MIN, READER_CLOCK_MAX);
+    s->fx_routing = got >= 31 && v[30] == 2 ? ROUTE_CLASSIC : ROUTE_RACK; // 2 CLASSIC; else SIMPLE, the default
+    s->asr_look_off = got >= 32 && v[31] == 2; // 2 OFF; else ON, the default
     if (got >= 26) s->outs_layout = v[25] != 0;
     if (got >= 25) s->usb_outs = v[22] != 0, s->outs_by_track = v[23] != 0, s->outs_keep = v[24] != 0;
     if (got >= 22) s->layout = clampi(v[21], 0, LAYOUTS - 1);

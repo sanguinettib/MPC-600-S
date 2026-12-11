@@ -12,6 +12,12 @@ enum { SCREEN_MPC3000, SCREEN_MPC60, SCREEN_MPC1000, SCREEN_MPC2000, SCREEN_MPC2
        SCREEN_RED_BLACK, SCREEN_FAIRLIGHT, SCREEN_SCHEMES };
 const char *lcd_scheme_name(int i);
 void lcd_set_scheme(int i);
+// The look a page is drawn in: the MPC's (the scheme chosen), or the ASR-10's purple LCD module,
+// its colours and its letters (the Effects page). Set before each frame is drawn.
+enum { LOOK_MPC, LOOK_ASR };
+extern int lcd_look;
+void lcd_set_look(int look);
+void lcd_backlight(struct ui *u); // after the screen is cleared: the ASR module's purple, lighter to the right
 #define LCD_X 4
 #define CELL_W 12
 #define CELL_H 16

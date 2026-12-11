@@ -1,11 +1,21 @@
 #include "lcd.h"
 #include "lcd_font.h"
 #include "lcd_font_xl.h"
+#ifdef HAVE_ASR
+#include "lcd_font_asr.h" // (with the ASR-10 effects: see asr.c)
+#endif
 #include <stdio.h>
 #include <string.h>
 
 uint32_t lcd_bg = 0x408cfa, lcd_fg = 0xe6f0fa;
 int lcd_layout = LAYOUT_DEFAULT;
+int lcd_look = LOOK_MPC;
+static int scheme; // the one chosen, for LOOK_MPC
+
+// The ASR-10 purple LCD module, as the emulator shows it: pale dots on a purple backlight.
+#define ASR_TEXT 0xeceab8
+#define ASR_BACK 0x8f68ee // the backlight's middle: what drawing in LCD_BG clears to
+static const uint32_t ASR_CORNER[4] = {0x8d66ee, 0xab6cf3, 0x6e6ae7, 0x9b66ee}; // top left, top right, bottom left, bottom right
 
 const char *lcd_layout_name(int i) {
     static const char *const NAMES[LAYOUTS] = {"DEFAULT", "2000XL"};
@@ -42,7 +52,43 @@ const char *lcd_scheme_name(int i) {
 
 void lcd_set_scheme(int i) {
     if (i < 0 || i >= SCREEN_SCHEMES) i = 0;
-    lcd_bg = SCHEMES[i].bg, lcd_fg = SCHEMES[i].fg;
+    scheme = i;
+    if (lcd_look == LOOK_MPC) lcd_bg = SCHEMES[i].bg, lcd_fg = SCHEMES[i].fg;
+}
+
+void lcd_set_look(int look) {
+    lcd_look = look == LOOK_ASR ? LOOK_ASR : LOOK_MPC;
+    if (lcd_look == LOOK_ASR) lcd_bg = ASR_BACK, lcd_fg = ASR_TEXT;
+    else lcd_bg = SCHEMES[scheme].bg, lcd_fg = SCHEMES[scheme].fg;
+}
+
+static uint32_t mix(uint32_t a, uint32_t b, int num, int den) { // a to b, num/den of the way
+    uint32_t out = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        int x = (int)(a >> sh & 255), y = (int)(b >> sh & 255);
+        out |= (uint32_t)(x + (y - x) * num / den) << sh;
+    }
+    return out;
+}
+
+void lcd_backlight(struct ui *u) {
+    if (lcd_look != LOOK_ASR) return;
+    for (int y = 0; y < UI_H; y++) {
+        uint32_t l = mix(ASR_CORNER[0], ASR_CORNER[2], y, UI_H - 1), r = mix(ASR_CORNER[1], ASR_CORNER[3], y, UI_H - 1);
+        for (int x = 0; x < UI_W; x++) u->px[y * UI_W + x] = mix(l, r, x, UI_W - 1);
+    }
+}
+
+// The ASR module's letter for c, or 0 where the MPC's is drawn: its places for ! # % ( ) : ; [ ] &
+// hold numbers with a decimal point, not those signs; its < and > look like brackets.
+static const unsigned char *asr_rows(char c) {
+    if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+#ifdef HAVE_ASR
+    if (c < 0x20 || c > 0x5f || strchr("!#%():;[]&<>", c)) return 0;
+    return LCD_FONT_ASR[c - 0x20];
+#else
+    return 0;
+#endif
 }
 
 void lcd_dot(struct ui *u, int x, int y, uint32_t color) {
@@ -61,6 +107,13 @@ void lcd_char(struct ui *u, int col, int row, char c, uint32_t color) {
 }
 
 void lcd_glyph(struct ui *u, int x0, int y0, char c, uint32_t color) {
+    const unsigned char *a = lcd_look == LOOK_ASR ? asr_rows(c) : 0;
+    if (a) { // the module's 8 x 16 cell, its pixels one for one: the glyph's rows 1-14 over the MPC letter's 14
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 8; x++)
+                if (a[y] >> x & 1) lcd_fill(u, x0 + 1 + x, y0 - 1 + y, 1, 1, color);
+        return;
+    }
     const unsigned char *g = glyph_rows(c);
     if (!g) return;
     for (int y = 0; y < 7; y++)
