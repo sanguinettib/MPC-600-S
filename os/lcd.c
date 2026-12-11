@@ -193,33 +193,18 @@ void lcd_rule(struct ui *u, int row, const char *title) {
 }
 
 void lcd_rule_y(struct ui *u, int y, const char *title) {
-    if (lcd_layout == LAYOUT_2000XL) { // a dotted line, the title on it
-        lcd_dotted(u, 0, y + 7, UI_W);
-        int n = title ? (int)strlen(title) : 0;
-        if (!n) return;
-        if (n + 2 > LCD_COLS) {
-            int w = n * 6 - 1, x = LCD_X + (LCD_COLS * CELL_W - w) / 2;
-            lcd_fill(u, x - 4, y, w + 8, CELL_H, LCD_BG);
-            lcd_small_text(u, x, y + (CELL_H - 7) / 2, title, LCD_FG);
-            return;
-        }
-        int col = (LCD_COLS - n - 2) / 2;
-        lcd_fill(u, LCD_X + col * CELL_W, y, (n + 2) * CELL_W, CELL_H, LCD_BG);
-        lcd_text_y(u, col + 1, y, title);
-        return;
-    }
-    for (int c = 0; c < LCD_COLS; c++) lcd_glyph(u, LCD_X + c * CELL_W, y, '=', LCD_FG);
-    int n = title ? (int)strlen(title) : 0;
+    // A title too long for the row is cut to it: the letters are never made smaller. (Pages
+    // word their titles to fit.)
+    char cut[LCD_COLS + 1];
+    snprintf(cut, sizeof cut, "%s", title ? title : "");
+    int n = (int)strlen(cut), pad = n + 2 <= LCD_COLS; // a space each side, where there is room
+    if (lcd_layout == LAYOUT_2000XL) lcd_dotted(u, 0, y + 7, UI_W); // a dotted line, the title on it
+    else
+        for (int c = 0; c < LCD_COLS; c++) lcd_glyph(u, LCD_X + c * CELL_W, y, '=', LCD_FG);
     if (!n) return;
-    if (n + 2 > LCD_COLS) { // too long for the big letters: the small ones, so all of it shows
-        int w = n * 6 - 1, x = LCD_X + (LCD_COLS * CELL_W - w) / 2;
-        lcd_fill(u, x - 4, y, w + 8, CELL_H, LCD_BG);
-        lcd_small_text(u, x, y + (CELL_H - 7) / 2, title, LCD_FG);
-        return;
-    }
-    int col = (LCD_COLS - n - 2) / 2;
-    lcd_fill(u, LCD_X + col * CELL_W, y, (n + 2) * CELL_W, CELL_H, LCD_BG);
-    lcd_text_y(u, col + 1, y, title);
+    int col = (LCD_COLS - n - 2 * pad) / 2;
+    lcd_fill(u, LCD_X + col * CELL_W, y, (n + 2 * pad) * CELL_W, CELL_H, LCD_BG);
+    lcd_text_y(u, col + pad, y, cut);
 }
 
 

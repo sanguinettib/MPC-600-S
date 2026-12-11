@@ -2950,13 +2950,10 @@ static void shutdown_frame(struct ui *u, struct os *s, const struct input *in) {
     lcd_rule(u, BOTTOM_ROW, 0);
 }
 
-// The credit under the title, in the small font, centred, from pixel row y.
-static void title_credit(struct ui *u, int y) {
-    static const char *const LINES[] = {"Original MPC design by Roger Linn,", "Akai Electric Co., Ltd."};
-    for (int i = 0; i < 2; i++) {
-        int w = (int)strlen(LINES[i]) * 6 - 1;
-        lcd_small_text(u, LCD_X + (LCD_COLS * CELL_W - w) / 2, y + i * 10, LINES[i], LCD_FG);
-    }
+// The credit under the title, centred, from row `row`: three rows.
+static void title_credit(struct ui *u, int row) {
+    static const char *const LINES[] = {"Original MPC design by", "Roger Linn,", "Akai Electric Co., Ltd."};
+    for (int i = 0; i < 3; i++) lcd_center(u, row + i, LINES[i]);
 }
 
 // USB Indiv Out on: what is on each output, to LA DAW over USB MIDI (outs_message), when it
@@ -2997,10 +2994,10 @@ static int title_frame(struct ui *u, struct os *s, const struct input *in) {
     }
     lcd_text(u, 18, KEY_ROW, "<Skip>");
     lcd_rule(u, TITLE_ROW, OS_NAME);
-    lcd_center(u, 6, "Copyright 1987-2027");
-    lcd_center(u, 7, "Midi Production Center");
-    lcd_center(u, 8, OS_VERSION);
-    title_credit(u, 9 * CELL_H + 6);
+    lcd_center(u, 4, "Copyright 1987-2027");
+    lcd_center(u, 5, "Midi Production Center");
+    lcd_center(u, 6, OS_VERSION);
+    title_credit(u, 8);
     lcd_rule(u, BOTTOM_ROW - 1, 0);
     lcd_text(u, 0, BOTTOM_ROW, "Searching for hard disk...");
     update_lights(u, s);

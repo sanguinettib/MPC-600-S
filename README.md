@@ -43,7 +43,16 @@ The design is described in [docs/audio-architecture.md](docs/audio-architecture.
 
 ### Settings pages
 
-Additional Settings is six pages, one subject each, in the same fixed-size font as every other page: Lights and Controls, Sequencer, Sound Reader, Recording, USB, Effects. (Upstream 2.2 draws its settings in a smaller font to fit three pages; this fork does not.) With Reader FIXED, the recording pages show MACHINE for Sample Rate, Bit Rate and Anti-Aliasing, because the machine sets them.
+Additional Settings is six pages, one subject each, in the same fixed-size font as every other page: Lights and Controls, Sequencer, Sound Reader, Recording, USB, Effects. (Upstream 2.2 draws its settings in a smaller font to fit three pages; this fork does not.)
+
+One font everywhere. Upstream 2.2 uses a half-size font on several pages; here every page is in the standard 26 x 15 character grid:
+
+- Effects page and Print Effects: a field a row; B2 reads `<Params>` / `<Effect>`.
+- Grid: the title names the track and the selected row. With 8 rows each row has its pad's number; 16 rows are too low for letters, so rows have a mark instead.
+- Track Mute: six letters a cell; longer names lose spaces, then vowels (`Sequence01`: `Sqnc01`).
+- Mixer sends: bus and level, then the effect's first eight letters, under each knob.
+- Help: long sections run over more pages.
+ With Reader FIXED, the recording pages show MACHINE for Sample Rate, Bit Rate and Anti-Aliasing, because the machine sets them.
 
 ## Video manual
 

@@ -575,9 +575,9 @@ static void draw_keyboard(struct ui *u, struct os *s, const struct os_pad *p) {
         key_x(note, view, &l, &r);
         if (IS_BLACK[note % 12]) lcd_fill(u, l & ~1, KB_TOP, (r - l + 2) & ~1, KB_H * 3 / 5, LCD_FG);
         else if (note % 12 == 0) { // its octave's name
-            char t[4];
+            char t[4]; // under the key, on the bottom row: a key is narrower than two letters
             snprintf(t, sizeof t, "C%d", note / 12 - 1);
-            lcd_small_text(u, l + 3, KB_TOP + KB_H - 10, t, LCD_FG);
+            for (int i = 0; t[i]; i++) lcd_glyph(u, l + 2 + i * CELL_W, KB_TOP + KB_H + 3, t[i], LCD_FG);
         }
     }
     for (int k = 0; k < p->kgs.n; k++) {

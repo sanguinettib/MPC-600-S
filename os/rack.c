@@ -270,9 +270,9 @@ void rack_sends_frame(struct os *s, struct ui *u, const struct input *in) {
         }
         if (h > 0) lcd_fill(u, x + 2, 170 - h, 10, h, LCD_FG);
         else lcd_fill(u, x + 2, 169, 10, 1, LCD_FG);
-        char nb[4];
-        snprintf(nb, sizeof nb, "%02d", tr + 1);
-        lcd_small_text(u, x + 1, 176, nb, LCD_FG);
+        // its number under it in the page's own letters: two digits, one over the other
+        lcd_glyph(u, x + 1, 11 * CELL_H, (char)('0' + (tr + 1) / 10 % 10), LCD_FG);
+        lcd_glyph(u, x + 1, 12 * CELL_H, (char)('0' + (tr + 1) % 10), LCD_FG);
     }
     pthread_mutex_unlock(&sq->lock);
     if (changed) rack_track_sends(s, t + 1, mine);

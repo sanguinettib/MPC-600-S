@@ -54,14 +54,9 @@ static void draw_field(struct ui *u, int col, int row, const char *v, int on) {
 }
 
 // The Effects page's drawing helpers (defined with it), used by Print Effects too.
-#define SMALL_W 6
 static int col_x(int col);
-static void small(struct ui *u, int x, int y, const char *t);
-static void small_right(struct ui *u, int y, const char *t);
 static void field_y(struct ui *u, int col, int y, const char *t, int on);
 static void text_y(struct ui *u, int col, int y, const char *t);
-static void key_cap(struct ui *u, int col, const char *t);
-static void hline(struct ui *u, int x, int y, int w);
 
 // ---- Print Effects ----
 
@@ -272,52 +267,37 @@ void print_frame(struct os *s, struct ui *u, const struct input *in) {
         s->print_p[k] = v;
     }
 
-    // Drawn as the Effects page: small letters for the page's words, the ASR-10's for what is set.
+    // Drawn as the Effects page: a field a row, in the page's one font.
     char v[48];
     if (in->shift) {
-        if (pages > 1) key_cap(u, 9, "PAGE <"), key_cap(u, 19, "PAGE >");
+        if (pages > 1) lcd_text(u, 9, KEY_ROW, "<Page->"), lcd_text(u, 19, KEY_ROW, "<Page+>");
     } else {
-        key_cap(u, 0, "EXIT"), key_cap(u, 9, "PLAY"), key_cap(u, 19, "PRINT");
+        lcd_text(u, 0, KEY_ROW, "<Exit>"), lcd_text(u, 9, KEY_ROW, "<Play>"), lcd_text(u, 19, KEY_ROW, "<Print>");
     }
-    { // the title on a rule
-        const char *title = "PRINT EFFECTS";
-        int w = (int)strlen(title) * SMALL_W, x = LCD_X + (LCD_COLS * CELL_W - w) / 2;
-        hline(u, LCD_X, 22, x - 6 - LCD_X);
-        hline(u, x + w + 5, 22, LCD_X + LCD_COLS * CELL_W - (x + w + 5));
-        small(u, x, 18, title);
-    }
-    int y = 34;
-    small(u, col_x(0), y + 4, "CATEGORY");
-    field_y(u, 4, y, ecat_name(s->print_cat), s->cursor_print == P_CAT);
-    y += 18;
-    small(u, col_x(0), y + 4, "EFFECT");
-    snprintf(v, sizeof v, "%.20s", fx_name(t));
-    field_y(u, 4, y, v, s->cursor_print == P_FX);
-    y += 24;
-    small(u, col_x(0), y, "CONTROLS");
-    if (pages > 1) snprintf(v, sizeof v, "PAGE %d/%d", s->print_page + 1, pages), small_right(u, y, v);
-    y += 9;
-    hline(u, LCD_X, y, LCD_COLS * CELL_W);
-    y += 4;
-    for (int k = 0; k < nk; k++, y += 17) {
-        int i = base + k, var = fx_is_asr(t) && i == 0;
-        snprintf(v, sizeof v, "K%d", k + 1);
-        small(u, col_x(0), y + 4, v);
+    lcd_rule(u, TITLE_ROW, "Print Effects");
+    lcd_text(u, 0, 3, "Category:");
+    field_y(u, 9, 3 * CELL_H, ecat_name(s->print_cat), s->cursor_print == P_CAT);
+    lcd_text(u, 0, 4, "Effect:");
+    snprintf(v, sizeof v, "%.17s", fx_name(t));
+    field_y(u, 7, 4 * CELL_H, v, s->cursor_print == P_FX);
+    if (pages > 1) snprintf(v, sizeof v, "Controls %d/%d", s->print_page + 1, pages);
+    else snprintf(v, sizeof v, "Controls");
+    lcd_rule(u, 5, v);
+    for (int k = 0; k < nk; k++) { // K1 to K3, top to bottom
+        int i = base + k, var = fx_is_asr(t) && i == 0, y = (6 + k) * CELL_H;
         snprintf(v, sizeof v, "%s=", fx_param_name(t, i));
         for (char *c = v; *c; c++) *c = (char)toupper((unsigned char)*c);
-        text_y(u, 1, y, v);
+        text_y(u, 0, y, v);
         char pv[32];
         fx_param_text(t, i, s->print_p[i], tempo(s), pv, sizeof pv);
         for (char *c = pv; *c; c++) *c = (char)toupper((unsigned char)*c);
-        int col = 1 + (int)strlen(v);
+        int col = (int)strlen(v);
         if (!var && col < 12) col = 12;
         pv[LCD_COLS - col - 2 > 0 ? LCD_COLS - col - 2 : 0] = 0;
         field_y(u, col, y, pv, s->cursor_print == P_1 + k);
     }
-    y = 3 * CELL_H + 98; // under three rows, however many this page has
-    hline(u, LCD_X, y, LCD_COLS * CELL_W);
-    y += 6;
-    small(u, col_x(0), y + 4, "TAIL");
+    lcd_rule(u, 9, 0);
+    lcd_text(u, 0, 10, "Tail:");
     if (s->print_tail) {
         snprintf(v, sizeof v, "%d.%dS", s->print_tail / 10, s->print_tail % 10);
     } else {
@@ -326,13 +306,13 @@ void print_frame(struct os *s, struct ui *u, const struct input *in) {
         double ts = fx_tail_seconds(&f);
         snprintf(v, sizeof v, "AUTO (%.1fS)", ts);
     }
-    field_y(u, 4, y, v, s->cursor_print == P_TAIL);
-    y += 18;
-    small(u, col_x(0), y + 4, "PAD");
+    field_y(u, 5, 10 * CELL_H, v, s->cursor_print == P_TAIL);
+    lcd_text(u, 0, 11, "Pad:");
     const struct os_pad *p = &s->pads[s->selected];
     snprintf(v, sizeof v, "%c%02d %.15s", 'A' + s->selected / 16, s->selected % 16 + 1, p->s ? p->name : "(EMPTY)");
     for (char *c = v; *c; c++) *c = (char)toupper((unsigned char)*c);
-    field_y(u, 4, y, v, s->cursor_print == P_PAD);
+    field_y(u, 4, 11 * CELL_H, v, s->cursor_print == P_PAD);
+    lcd_rule(u, BOTTOM_ROW, 0);
 }
 
 // ---- Input Effects ----
@@ -1062,7 +1042,9 @@ void sends_frame(struct os *s, struct ui *u, const struct input *in) {
     lcd_text(u, in->shift ? 17 : 20, KEY_ROW, in->shift ? "<Inserts>" : "<Back>");
     // On the 2000XL layout the lines under the tabs sit XL_DROP lower and the bars are that much
     // shorter; DEFAULT as it was.
-    int dy = XL_DROP, top = 48 + dy, span = 120 - dy;
+    // The bars end a row higher than they did, for the track numbers under them in the page's
+    // own letters: two digits, one over the other, as on the mixer.
+    int dy = XL_DROP, top = 48 + dy, span = 104 - dy, foot = 154;
     snprintf(line, sizeof line, "Trk:%c%02d %-.14s", 'A' + t / 16, t + 1, q->track[t].name);
     lcd_text_y(u, 0, CELL_H + dy, line);
     snprintf(name, sizeof name, "Send %d: %s", fx + 1, type ? fx_name(type) : "(empty)");
@@ -1072,23 +1054,27 @@ void sends_frame(struct os *s, struct ui *u, const struct input *in) {
         if (tr >= SEQ_TRACKS) break;
         int lvl = q->track[tr].send[fx], h = lvl * span / 100, x = i * 20 + 3;
         if (tr == t) {
-            lcd_fill(u, x - 2, top, 18, 1, LCD_FG), lcd_fill(u, x - 2, 172, 18, 1, LCD_FG);
-            lcd_fill(u, x - 2, top, 1, 173 - top, LCD_FG), lcd_fill(u, x + 15, top, 1, 173 - top, LCD_FG);
+            lcd_fill(u, x - 2, top, 18, 1, LCD_FG), lcd_fill(u, x - 2, foot + 2, 18, 1, LCD_FG);
+            lcd_fill(u, x - 2, top, 1, foot + 3 - top, LCD_FG), lcd_fill(u, x + 15, top, 1, foot + 3 - top, LCD_FG);
         }
-        if (h > 0) lcd_fill(u, x + 2, 170 - h, 10, h, LCD_FG);
-        else lcd_fill(u, x + 2, 169, 10, 1, LCD_FG);
-        char n[4];
-        snprintf(n, sizeof n, "%02d", tr + 1);
-        lcd_small_text(u, x + 1, 176, n, LCD_FG);
+        if (h > 0) lcd_fill(u, x + 2, foot - h, 10, h, LCD_FG);
+        else lcd_fill(u, x + 2, foot - 1, 10, 1, LCD_FG);
+        lcd_glyph(u, x + 1, 10 * CELL_H, (char)('0' + (tr + 1) / 10 % 10), LCD_FG);
+        lcd_glyph(u, x + 1, 11 * CELL_H, (char)('0' + (tr + 1) % 10), LCD_FG);
     }
     pthread_mutex_unlock(&sq->lock);
     if (changed_send) rack_track_sends(s, t + 1, mine);
     snprintf(line, sizeof line, "Send:%3d (Slider, Wheel)", mine[fx]);
     lcd_text(u, 0, 12, line);
-    char all[80];
-    int pos = 0; // this track's nine sends, small
-    for (int i = 0; i < FX_SLOTS && pos < (int)sizeof all - 8; i++) pos += snprintf(all + pos, sizeof all - pos, "%d:%d ", i + 1, mine[i]);
-    lcd_small_text(u, 2, 13 * CELL_H + 4, all, LCD_FG);
+    // This track's nine sends on one row: each one's number, and its level as a bar beside it
+    // (nine figures do not fit a row; the one shown above is in a light box).
+    for (int i = 0; i < FX_SLOTS; i++) {
+        int x = LCD_X + i * 34, y = 13 * CELL_H, h = mine[i] * 13 / 100;
+        if (i == fx) lcd_fill(u, x - 1, y - 1, CELL_W + 1, CELL_H - 1, LCD_FG);
+        lcd_glyph(u, x, y, (char)('1' + i), i == fx ? LCD_BG : LCD_FG);
+        lcd_fill(u, x + 16, y + 13, 6, 1, LCD_FG);
+        if (h > 0) lcd_fill(u, x + 16, y + 13 - h, 6, h, LCD_FG);
+    }
     if (s->infx_mode != FXM_TRACK || !atomic_load(&s->fx.on))
         lcd_inverse(u, 0, BOTTOM_ROW, " Off: KNOB FX Type TRACK  ");
     else
@@ -1579,19 +1565,12 @@ static void row_pick(struct os *s, struct ui *u, int view, int r, int type) {
     row_set(s, u, view, r, type); // a second insert reverb: no question, a note on the page
 }
 
-// ---- Drawing: two letters, as the ASR-10 emulator does. The ASR-10's own (ASR font, 12 x 16) for
-// what is set: effect names, their controls and values, the fields. The small MPC letters (6 x 8)
-// for the page's own words: view tabs, column heads, labels, key names, CPU, page.
+// ---- Drawing: on the page's 26 x 15 grid of letters, in its one font (the ASR-10's own letters
+// in the ASR-10's look), a field a row. Nothing is drawn smaller to fit.
 
 static int col_x(int col) { return LCD_X + col * CELL_W; }
 
-static void small(struct ui *u, int x, int y, const char *t) { lcd_small_text(u, x, y, t, LCD_FG); }
-
-static void small_right(struct ui *u, int y, const char *t) { // flush with the right edge
-    small(u, LCD_X + LCD_COLS * CELL_W - (int)strlen(t) * SMALL_W, y, t);
-}
-
-// A field in the ASR-10's letters at pixel row y: " TEXT ", a light bar under the cursor.
+// A field at pixel row y: " TEXT ", a light bar under the cursor.
 static void field_y(struct ui *u, int col, int y, const char *t, int on) {
     char b[40];
     snprintf(b, sizeof b, " %s ", t);
@@ -1601,45 +1580,38 @@ static void field_y(struct ui *u, int col, int y, const char *t, int on) {
     for (int i = 0; i < n; i++) lcd_glyph(u, col_x(col) + i * CELL_W, y, b[i], on ? LCD_BG : LCD_FG);
 }
 
-static void text_y(struct ui *u, int col, int y, const char *t) { // ASR letters, not a field
+static void text_y(struct ui *u, int col, int y, const char *t) { // letters, not a field
     for (int i = 0; t[i] && col + i < LCD_COLS; i++) lcd_glyph(u, col_x(col + i), y, t[i], LCD_FG);
 }
 
-// A key's name under B1 (col 0), B2 (col 9) or B3 (col 19): small letters in a frame.
-static void key_cap(struct ui *u, int col, const char *t) {
-    int w = 7 * CELL_W, x = col_x(col) - 2;
-    lcd_box(u, x, 0, w, 12);
-    small(u, x + (w - (int)strlen(t) * SMALL_W) / 2 + 1, 3, t);
-}
-
-static void hline(struct ui *u, int x, int y, int w) { lcd_fill(u, x, y, w, 1, LCD_FG); }
-
 #define CPU_WARN 0.75f // the engine's share of an audio block over which the CPU meter warns
 
-// The CPU meter, flush right; too high, "HIGH" in a light bar before it.
-static void cpu_meter(struct ui *u, int y, const char *t, int high) {
-    small_right(u, y, t);
-    if (!high) return;
-    int x = LCD_X + LCD_COLS * CELL_W - (int)strlen(t) * SMALL_W - 6 - 4 * SMALL_W - 4;
-    lcd_fill(u, x - 2, y - 2, 4 * SMALL_W + 4, 11, LCD_FG);
-    lcd_small_text(u, x, y, "HIGH", LCD_BG);
+// The CPU meter, flush right on its row; too high, "HIGH" and the figure in a light bar.
+static void cpu_meter(struct ui *u, int row, int percent, int high) {
+    char t[16];
+    snprintf(t, sizeof t, high ? "HIGH %d%%" : "CPU %d%%", percent);
+    int col = LCD_COLS - (int)strlen(t);
+    if (high) lcd_inverse(u, col, row, t);
+    else lcd_text(u, col, row, t);
 }
 
-// The three views as tabs, the one shown framed; with the cursor on it, filled (turn: the next).
+// The three views as tabs on the row under the keys, the one shown in brackets; with the cursor
+// on it, in a light bar (turn: the next). INSERT's closing bracket and INPUT's opening one share
+// a column: only one view is shown at a time.
 static const char *const VIEW_TAB[EV_COUNT] = {"TRACK/SEND", "INSERT", "INPUT"};
 
 static void view_tabs(struct ui *u, int view, int on) {
-    int y = 17, w = LCD_COLS * CELL_W / EV_COUNT;
-    hline(u, LCD_X, y + 11, LCD_COLS * CELL_W);
+    static const int AT[EV_COUNT] = {1, 13, 20}, LO[EV_COUNT] = {0, 12, 19}, HI[EV_COUNT] = {11, 19, 25};
     for (int i = 0; i < EV_COUNT; i++) {
-        int x = LCD_X + i * w, tw = (int)strlen(VIEW_TAB[i]) * SMALL_W, tx = x + (w - tw) / 2;
-        if (i == view && on) {
-            lcd_fill(u, x + 2, y - 2, w - 4, 14, LCD_FG);
-            lcd_small_text(u, tx, y + 1, VIEW_TAB[i], LCD_BG);
-        } else {
-            if (i == view) lcd_box(u, x + 2, y - 2, w - 4, 14);
-            small(u, tx, y + 1, VIEW_TAB[i]);
+        if (i != view) {
+            lcd_text(u, AT[i], 1, VIEW_TAB[i]);
+            continue;
         }
+        char b[16];
+        snprintf(b, sizeof b, "[%s]", VIEW_TAB[i]);
+        if (on) lcd_inverse(u, LO[i], 1, b);
+        else lcd_text(u, LO[i], 1, b);
+        (void)HI;
     }
 }
 
@@ -1653,12 +1625,12 @@ static const char *row_name(int view, int i, char *b, size_t n) {
 // The question, on its own page: B1 <NO>, B3 <YES>.
 static void draw_ask(struct os *s, struct ui *u, int view, int r) {
     char what[24], v[48];
-    key_cap(u, 0, "NO");
-    key_cap(u, 19, "YES");
+    lcd_text(u, 0, KEY_ROW, "<No>");
+    lcd_text(u, 19, KEY_ROW, "<Yes>");
     view_tabs(u, view, 0);
     const char *L[4] = {0, 0, 0, 0};
     char q[32];
-    int type = atomic_load(row_type(s, view, r));
+    int type = atomic_load(row_type(s, view, r)), row = 3;
     if (s->fxe_ask == FXE_ASK_CLEAR) {
         snprintf(q, sizeof q, "CLEAR %s?", row_name(view, r, what, sizeof what));
         L[0] = q;
@@ -1667,14 +1639,17 @@ static void draw_ask(struct os *s, struct ui *u, int view, int r) {
     }
     for (int i = 0; i < 4 && L[i]; i++) {
         snprintf(v, sizeof v, " %-24.24s ", L[i]);
-        lcd_inverse(u, 0, 4 + i, v);
+        lcd_inverse(u, 0, row++, v);
     }
+    row++;
     if (s->fxe_ask == FXE_ASK_CLEAR) {
-        snprintf(v, sizeof v, "%s WILL BE TURNED OFF.", type > FX_OFF ? fx_name(type) : "THE EFFECT");
-        small(u, col_x(1), 6 * CELL_H, v);
-        if (view == EV_INSERT) small(u, col_x(1), 6 * CELL_H + 12, "THE ROW'S TRACK OR PAD IS CLEARED TOO.");
+        snprintf(v, sizeof v, "%.25s", type > FX_OFF ? fx_name(type) : "The effect");
+        lcd_text(u, 1, row++, v);
+        lcd_text(u, 1, row++, "will be turned off.");
+        if (view == EV_INSERT) lcd_text(u, 1, row++, "The row's track or pad"), lcd_text(u, 1, row++, "is cleared too.");
     }
-    small(u, col_x(1), 11 * CELL_H, "B1 = NO, KEEP IT        B3 = YES");
+    lcd_text(u, 1, 12, "B1: no, keep it.");
+    lcd_text(u, 1, 13, "B3: yes.");
     ui_wake(u, 250);
 }
 
@@ -1843,11 +1818,11 @@ static void effects_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     // Keys.
     if (in->shift) {
-        if (pages > 1) key_cap(u, 9, "PAGE <"), key_cap(u, 19, "PAGE >");
+        if (pages > 1) lcd_text(u, 9, KEY_ROW, "<Page->"), lcd_text(u, 19, KEY_ROW, "<Page+>");
     } else {
-        key_cap(u, 0, "CLEAR");
-        key_cap(u, 9, f >= EF_K1 && f < EF_K1 + 3 ? "EFFECT SELECT" : "PARAMETERS");
-        if (view == EV_TRACK) key_cap(u, 19, "MIXER");
+        lcd_text(u, 0, KEY_ROW, "<Clear>");
+        lcd_text(u, 9, KEY_ROW, f >= EF_K1 && f < EF_K1 + 3 ? "<Effect>" : "<Params>");
+        if (view == EV_TRACK) lcd_text(u, 19, KEY_ROW, "<Mixer>");
     }
     view_tabs(u, view, f == EF_TYPE);
     float load = 0;
@@ -1857,55 +1832,53 @@ static void effects_frame(struct os *s, struct ui *u, const struct input *in) {
     else
         for (int i = 0; i < FX_INSERTS; i++)
             load += atomic_load(&s->ins.track[i]) && atomic_load(&s->ins.type[i]) > FX_OFF ? atomic_load(&s->ins.load[i]) : 0;
-    char cpu[16];
-    snprintf(cpu, sizeof cpu, "CPU %d%%", (int)(load * 100 + 0.5f));
+    int cpu = (int)(load * 100 + 0.5f);
     // No limit on the effects: a warning by the meter once the whole engine takes too much of
     // each audio block (it may start to click).
     int cpu_high = atomic_load_explicit(&s->engine->load, memory_order_relaxed) > CPU_WARN;
 
-    // Where things sit, in pixels. INSERT packs its eight rows tighter.
-    int y = 32, pitch = view == EV_INSERT ? 14 : 17;
+    // A row of the grid each. TRACK/SEND and INPUT: what is set, the list under its heads, a rule
+    // naming the picked row, its controls. INSERT has eight rows to list: no heads and no rule.
+    int row = 2;
     if (view == EV_INPUT) {
-        small(u, col_x(0), y + 4, "FX");
-        field_y(u, 1, y, atomic_load(&s->fx.on) ? "ON" : "OFF", f == EF_ON);
-        small(u, col_x(7), y + 4, "INPUT");
-        field_y(u, 10, y, INPUTS[infx_input_of(s)], f == EF_IN);
-        cpu_meter(u, y + 4, cpu, cpu_high);
-        y += 17;
+        lcd_text(u, 0, row, "FX:");
+        field_y(u, 3, row * CELL_H, atomic_load(&s->fx.on) ? "ON" : "OFF", f == EF_ON);
+        lcd_text(u, 9, row, "Input:");
+        field_y(u, 15, row * CELL_H, INPUTS[infx_input_of(s)], f == EF_IN);
+        row++;
         if (s->input_src == INPUT_INST) {
-            small(u, col_x(0), y + 4, "GAIN");
+            lcd_text(u, 0, row, "Gain:");
             snprintf(v, sizeof v, "+%dDB", s->inst_gain);
-            field_y(u, 2, y, v, f == EF_GAIN);
-            small(u, col_x(11), y + 4, "BRIGHT");
+            field_y(u, 5, row * CELL_H, v, f == EF_GAIN);
+            lcd_text(u, 13, row, "Bright:");
             snprintf(v, sizeof v, "%d", s->inst_bright);
-            field_y(u, 15, y, v, f == EF_BRT);
-            y += 17;
+            field_y(u, 20, row * CELL_H, v, f == EF_BRT);
+            row++;
         }
-        y += 2;
     } else if (view == EV_INSERT) {
-        small(u, col_x(0), y + 4, "MODE");
-        field_y(u, 2, y, s->ins_by_pad ? "TO PAD" : "TO TRACK", f == EF_MODE);
-        cpu_meter(u, y + 4, cpu, cpu_high);
-        y += 17;
+        lcd_text(u, 0, row, "Mode:");
+        field_y(u, 5, row * CELL_H, s->ins_by_pad ? "TO PAD" : "TO TRACK", f == EF_MODE);
+        cpu_meter(u, row, cpu, cpu_high);
+        row++;
     }
-    // CATEGORY on top: where the EFFECT field looks, for the row with the '>'.
-    small(u, col_x(0), y + 4, "CATEGORY");
-    field_y(u, 4, y, ecat_name(cat), f == EF_CAT);
-    if (view == EV_TRACK) cpu_meter(u, y + 4, cpu, cpu_high);
-    y += view == EV_INSERT ? 17 : 21;
-    // The list: column heads (small), then a row each. The picked row has the '>' and its number
-    // or letter is the SEL field; INSERT's TRACK/PAD column and EFFECT column are kept apart.
+    // CATEGORY: where the EFFECT field looks, for the row with the '>'.
+    lcd_text(u, 0, row, "Category:");
+    field_y(u, 9, row * CELL_H, ecat_name(cat), f == EF_CAT);
+    if (view == EV_INSERT && pages > 1) { // the picked row's controls: which three of them are shown
+        snprintf(v, sizeof v, "%d/%d", s->fxe_page + 1, pages);
+        lcd_text(u, LCD_COLS - (int)strlen(v), row, v);
+    }
+    row++;
+    // The list. The picked row has the '>'; its letter or number, then (INSERT) its track or pad,
+    // then its effect.
     int c_trk = 3, c_fx = view == EV_INSERT ? 11 : 4;
-    small(u, col_x(0), y, view == EV_TRACK ? "SEND" : view == EV_INPUT ? "FX" : "ROW");
-    if (view == EV_INSERT) small(u, col_x(c_trk) + 6, y, s->ins_by_pad ? "PAD" : "TRACK");
-    small(u, col_x(c_fx) + 6, y, "EFFECT");
-    if (view == EV_INSERT && pages > 1) snprintf(v, sizeof v, "PAGE %d/%d", s->fxe_page + 1, pages), small_right(u, y, v);
-    y += 9;
-    hline(u, LCD_X, y, LCD_COLS * CELL_W);
-    int list_top = y;
-    y += view == EV_INSERT ? 2 : 3;
-    for (int i = 0; i < rows; i++, y += pitch) {
-        int t = atomic_load(row_type(s, view, i));
+    if (view != EV_INSERT) {
+        lcd_text(u, 0, row, view == EV_TRACK ? "Send Effect" : "FX   Effect");
+        cpu_meter(u, row, cpu, cpu_high);
+        row++;
+    }
+    for (int i = 0; i < rows; i++, row++) {
+        int t = atomic_load(row_type(s, view, i)), y = row * CELL_H;
         if (i == r) lcd_glyph(u, col_x(0), y, '>', LCD_FG);
         char id[4];
         snprintf(id, sizeof id, view == EV_TRACK ? "%c" : "%d", view == EV_TRACK ? 'A' + i : i + 1);
@@ -1920,33 +1893,27 @@ static void effects_frame(struct os *s, struct ui *u, const struct input *in) {
         snprintf(v, sizeof v, "%.*s", LCD_COLS - c_fx - 2, t > FX_OFF ? fx_name(t) : "OFF");
         field_y(u, c_fx, y, v, i == r && f == EF_ROW + i);
     }
-    if (view == EV_INSERT) { // the columns' rules
-        lcd_fill(u, col_x(c_trk) - 2, list_top - 9, 1, y - list_top + 9, LCD_FG);
-        lcd_fill(u, col_x(c_fx) - 2, list_top - 9, 1, y - list_top + 9, LCD_FG);
+    if (view != EV_INSERT) { // the rule over the controls: whose they are, and which three
+        char what[24];
+        row_name(view, r, what, sizeof what);
+        if (type <= FX_OFF) snprintf(v, sizeof v, "%s: NO EFFECT", what);
+        else if (pages > 1) snprintf(v, sizeof v, "%s CONTROLS %d/%d", what, s->fxe_page + 1, pages);
+        else snprintf(v, sizeof v, "%s CONTROLS", what);
+        lcd_rule(u, row, v);
+        row++;
     }
-    hline(u, LCD_X, y, LCD_COLS * CELL_W);
-    y += view == EV_INSERT ? 3 : 4;
-    if (view != EV_INSERT) {
-        y += 6;
-        snprintf(v, sizeof v, "%s CONTROLS", row_name(view, r, (char[24]){0}, 24));
-        small(u, col_x(0), y, type > FX_OFF ? v : "NO EFFECT: NOTHING TO SET");
-        if (pages > 1) snprintf(v, sizeof v, "PAGE %d/%d", s->fxe_page + 1, pages), small_right(u, y, v);
-        y += 11;
-    }
-    // K1-K3: this page's controls, NAME=VALUE in the ASR-10's way.
-    for (int k = 0; k < nk; k++, y += 16) {
-        int i = base + k, var = fx_is_asr(type) && i == 0;
-        snprintf(v, sizeof v, "K%d", k + 1);
-        small(u, col_x(0), y + 4, v);
+    // K1 to K3, top to bottom: this page's controls, NAME=VALUE in the ASR-10's way.
+    for (int k = 0; k < nk; k++, row++) {
+        int i = base + k, var = fx_is_asr(type) && i == 0, y = row * CELL_H;
         snprintf(v, sizeof v, "%s=", fx_param_name(type, i));
-        text_y(u, 1, y, v);
+        text_y(u, 0, y, v);
         char pv[32];
         fx_param_text(type, i, atomic_load(row_p(s, view, r, i)), tempo(s), pv, sizeof pv);
-        int col = 1 + (int)strlen(v); // long ASR-10 names (and a VAR): the value right after the '='
+        int col = (int)strlen(v); // long ASR-10 names (and a VAR): the value right after the '='
         if (!var && col < 12) col = 12;
         pv[LCD_COLS - col - 2 > 0 ? LCD_COLS - col - 2 : 0] = 0;
         field_y(u, col, y, pv, f == EF_K1 + k);
     }
-    if (view == EV_INPUT && !s->input_thru) small(u, col_x(0), UI_H - 10, "INPUT THRU IS OFF: THE INPUT IS NOT HEARD");
+    if (view == EV_INPUT && !s->input_thru) lcd_text(u, 0, BOTTOM_ROW, "Input Thru OFF: not heard");
     ui_wake(u, 250); // the CPU readout
 }

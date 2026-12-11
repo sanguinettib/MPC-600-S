@@ -1724,26 +1724,26 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
         char name[8];
         if (sends) { // the sends instead: each knob at its level, the bus and level under it
             draw_knob(u, cx, 24 + dy / 2, 5, send[b] / 50.0 - 1, 0);
-            // In the small font, three lines in the space of two: the bus, its level, its effect.
+            // Two rows under it: the bus and its level, then its effect, in the eight letters a
+            // knob has (the Effects page has the name in full).
             char fxn[24];
             int ft = atomic_load(&s->rack.type[b][0]);
-            snprintf(name, sizeof name, "SEND %c", 'A' + b);
-            snprintf(f, sizeof f, "%d", send[b]);
-            snprintf(fxn, sizeof fxn, "%.18s", ft > FX_OFF ? fx_name(ft) : "OFF");
-            const char *ln[3] = {name, f, fxn};
-            for (int i = 0; i < 3; i++) {
-                int x = cx * 2 - (int)strlen(ln[i]) * 3;
-                lcd_small_text(u, x < 0 ? 0 : x, 65 + dy + i * 11, ln[i], LCD_FG);
+            snprintf(name, sizeof name, "%c:%d", 'A' + b, send[b]);
+            snprintf(fxn, sizeof fxn, "%.8s", ft > FX_OFF ? fx_name(ft) : "OFF");
+            const char *ln[2] = {name, fxn};
+            for (int i = 0; i < 2; i++) {
+                int x = cx * 2 - (int)strlen(ln[i]) * CELL_W / 2;
+                for (int c = 0; ln[i][c]; c++) lcd_glyph(u, (x < 0 ? 0 : x) + c * CELL_W, 65 + dy + i * CELL_H, ln[i][c], LCD_FG);
             }
             continue;
         } else {
             draw_knob(u, cx, 24 + dy / 2, 5, q.on ? (double)gain[b] / max : 0, 0);
             snprintf(name, sizeof name, "%s", BAND[b]);
             eq_freq_text(hz[b], f, sizeof f);
-            const char *ln[2] = {name, f}; // small, as the sends: the band, its frequency
+            const char *ln[2] = {name, f}; // as the sends: the band, its frequency
             for (int i = 0; i < 2; i++) {
-                int x = cx * 2 - (int)strlen(ln[i]) * 3;
-                lcd_small_text(u, x < 0 ? 0 : x, 68 + dy + i * 12, ln[i], LCD_FG);
+                int x = cx * 2 - (int)strlen(ln[i]) * CELL_W / 2;
+                for (int c = 0; ln[i][c]; c++) lcd_glyph(u, (x < 0 ? 0 : x) + c * CELL_W, 65 + dy + i * CELL_H, ln[i][c], LCD_FG);
             }
         }
     }

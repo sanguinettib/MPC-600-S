@@ -16,7 +16,8 @@
 #define SMALL_COLS 40 // the half-size font, for a page that will not fit: 40 across,
 #define SMALL_ROWS 16 // 16 down (10 pixels a line)
 #define SMALL_Y (3 * CELL_H + 2)
-#define MAX_PAGES 24
+#define MAX_PAGES 64
+#define CHUNK_LINES 240 // the most lines one "\f" page of a section's text wraps to
 #define PAGE_LINES 16
 
 // Each page's help: paragraphs, wrapped to fit; "\f" starts a new help page.
@@ -709,29 +710,14 @@ static int key_line(const char *p) {
 
 // The section's text as pages. "\f" starts a page of its own; "\n" a new tip or topic, with a
 // blank line before it, except under a heading ("Hidden keys:") and between lines of a list of
-// keys. A section with a page too long for the normal size is all in the half-size font, and
-// only a page still too long then goes on over more pages, between topics.
+// keys. A page too long goes on over more pages, between topics: the letters
+// are never made smaller to fit.
 static int layout_as(const char *text, struct help_page *pages, int small, int *overflow);
 static int layout_cut; // tests: text was left out (a page's text over the 60 lines, or pages over MAX_PAGES)
 
 static int layout(const char *text, struct help_page *pages) {
-    int over = 0, np = layout_as(text, pages, 0, &over);
-    if (!over) return np;
-    layout_cut = 0;
-    np = layout_as(text, pages, 1, &over);
-    // In the small font pages have room: one that fits under the one before joins it.
-    int out = 0;
-    for (int i = 0; i < np; i++) {
-        if (out > 0 && pages[out - 1].n + 1 + pages[i].n <= SMALL_ROWS) {
-            struct help_page *a = &pages[out - 1];
-            a->line[a->n++][0] = 0;
-            for (int k = 0; k < pages[i].n; k++) memcpy(a->line[a->n++], pages[i].line[k], sizeof a->line[0]);
-        } else {
-            if (out != i) pages[out] = pages[i];
-            out++;
-        }
-    }
-    return out;
+    int over = 0;
+    return layout_as(text, pages, 0, &over); // one font: a page too long goes on over more pages, between topics
 }
 
 static int layout_as(const char *text, struct help_page *pages, int small, int *overflow) {
@@ -744,20 +730,20 @@ static int layout_as(const char *text, struct help_page *pages, int small, int *
         {
             int cols = small ? SMALL_COLS : TEXT_COLS, rows = small ? SMALL_ROWS : TEXT_ROWS;
             // The chunk's paragraphs, each wrapped, a blank line between them.
-            char lines[64][SMALL_COLS + 1];
-            int starts[32], npar = 0, n = 0;
+            char lines[CHUNK_LINES + 4][SMALL_COLS + 1];
+            int starts[96], npar = 0, n = 0;
             const char *prev = 0, *prev_end = 0, *p = chunk;
-            for (; p < end && n < 60;) {
+            for (; p < end && n < CHUNK_LINES && npar < 96;) {
                 const char *e = memchr(p, '\n', (size_t)(end - p));
                 if (!e) e = end;
                 int heading = prev && prev_end > prev && prev_end[-1] == ':';
                 if (npar && !heading && !(key_line(prev) && key_line(p))) lines[n++][0] = 0;
                 starts[npar++] = n;
                 prev = p, prev_end = e;
-                n += wrap_par(p, (int)(e - p), cols, lines + n, 60 - n);
+                n += wrap_par(p, (int)(e - p), cols, lines + n, CHUNK_LINES - n);
                 p = e + (e < end);
             }
-            if (p < end || n >= 60) layout_cut = 1;
+            if (p < end || n >= CHUNK_LINES) layout_cut = 1;
             if (n > rows && !small) *overflow = 1;
             // Fill pages, breaking only between paragraphs (a paragraph too long breaks anywhere).
             int at = 0;
@@ -830,6 +816,8 @@ void help_frame(struct os *s, struct ui *u, const struct input *in) {
     lcd_text(u, 10, KEY_ROW, asr ? "<EXIT>" : "<Exit>");
     char title[48];
     snprintf(title, sizeof title, "Help:%s %d/%d", HELP[sec].title, s->help_page + 1, np);
+    if ((int)strlen(title) + 2 > LCD_COLS) snprintf(title, sizeof title, "%s %d/%d", HELP[sec].title, s->help_page + 1, np); // a long name: without "Help:"
+    if ((int)strlen(title) > LCD_COLS) snprintf(title, sizeof title, "%.*s %d/%d", LCD_COLS - 6, HELP[sec].title, s->help_page + 1, np);
     if (asr) {
         for (char *c = title; *c; c++) *c = (char)toupper((unsigned char)*c);
         int n = (int)strlen(title), col = n < LCD_COLS ? (LCD_COLS - n) / 2 : 0;
@@ -841,8 +829,7 @@ void help_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     const struct help_page *pg = &pages[s->help_page];
     for (int i = 0; i < pg->n; i++) {
-        if (pg->small) lcd_small_text(u, LCD_X, SMALL_Y + i * 10, pg->line[i], LCD_FG);
-        else lcd_text(u, 0, 3 + i, pg->line[i]);
+        lcd_text(u, 0, 3 + i, pg->line[i]);
     }
     draw_helper(u, clock_ms(u));
     if (asr) for (int c = 0; c < LCD_COLS; c++) lcd_char(u, c, BOTTOM_ROW, '=', LCD_FG);

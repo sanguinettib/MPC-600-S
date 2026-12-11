@@ -11,9 +11,23 @@
 static const char *const TYPES[MUTE_TYPES] = {"TRACK MUTE", "TRACK SOLO", "PAD MUTE", "PAD SOLO", "SEQUENCE"};
 enum { M_TYPE, M_NEXT, M_FIELDS };
 
-#define GRID_Y 72 // where the grid starts, in screen pixels: under Type: and Next Seq:
+#define GRID_Y 80 // where the grid starts, in screen pixels: under Type:, Next Seq: and what the grid shows
 #define CELL_PX_W 80
-#define CELL_PX_H 42
+#define CELL_PX_H 40
+#define CELL_CHARS 6 // letters across a cell, in the page's one font
+
+// A name in a cell's six letters: as it is if it fits; else without its spaces, then without its
+// small vowels from the end back (never the first letter), then cut. "Sequence01": "Sqnc01".
+static void squeeze(const char *name, char *out) {
+    char b[40];
+    int n = 0;
+    for (const char *c = name; *c && n < (int)sizeof b - 1; c++) b[n++] = *c;
+    b[n] = 0;
+    for (int pass = 0; pass < 2 && n > CELL_CHARS; pass++)
+        for (int i = n - 1; i > 0 && n > CELL_CHARS; i--)
+            if (pass == 0 ? b[i] == ' ' : strchr("aeiou", b[i]) != 0) memmove(b + i, b + i + 1, (size_t)(n - i)), n--;
+    snprintf(out, CELL_CHARS + 1, "%s", b);
+}
 
 static int clampi(int v, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : v;
@@ -126,8 +140,10 @@ static void cell(struct ui *u, int i, const char *top, const char *bottom, int l
         lcd_fill(u, x + 2, y + 2, 1, CELL_PX_H - 4, LCD_FG);
         lcd_fill(u, x + CELL_PX_W - 3, y + 2, 1, CELL_PX_H - 4, LCD_FG);
     }
-    lcd_small_text(u, x + 5, y + 7, top, ink);
-    lcd_small_text(u, x + 5, y + 21, bottom, ink);
+    char name[CELL_CHARS + 1];
+    squeeze(bottom, name);
+    for (int k = 0; top[k] && k < CELL_CHARS; k++) lcd_glyph(u, x + 4 + k * CELL_W, y + 4, top[k], ink);
+    for (int k = 0; name[k]; k++) lcd_glyph(u, x + 4 + k * CELL_W, y + 20, name[k], ink);
 }
 
 // The MPC2000XL layout: its Track Mute page. Each pad's name in a 4 x 4 grid, pad 1 bottom left,
@@ -168,27 +184,25 @@ static void mute_xl(struct os *s, struct ui *u) {
         case MUTE_TRACK: case MUTE_TRACK_SOLO:
             if (n >= SEQ_TRACKS) break;
             on = s->mute_type == MUTE_TRACK ? !q->track[n].mute : q->track[n].solo;
-            snprintf(name, sizeof name, "%.12s", seq_track_shown(&q->track[n], n) ? q->track[n].name : "(Unused)");
+            snprintf(name, sizeof name, "%.15s", seq_track_shown(&q->track[n], n) ? q->track[n].name : "Unused");
             break;
         case MUTE_PAD: case MUTE_PAD_SOLO: {
             const struct os_pad *p = &s->programs[kit].pads[n];
             on = s->mute_type == MUTE_PAD ? !sq->pad_mute[kit][n] : sq->pad_solo[kit][n];
-            snprintf(name, sizeof name, "%.12s", p->s ? p->name : "(Unused)");
+            snprintf(name, sizeof name, "%.15s", p->s ? p->name : "Unused");
             break;
         }
         case MUTE_SEQUENCE:
             if (n >= SEQ_COUNT) break;
             on = n == next;
-            snprintf(name, sizeof name, "%.12s", seq_used(&sq->sequence[n]) ? sq->sequence[n].name : "(Unused)");
+            snprintf(name, sizeof name, "%.15s", seq_used(&sq->sequence[n]) ? sq->sequence[n].name : "Unused");
             break;
         }
         int x = 4 + (i % 4) * col_w, y = top + (3 - i / 4) * row_h;
-        if (on) {
-            lcd_fill(u, x, y, col_w - 4, 13, LCD_FG);
-            lcd_small_text(u, x + 3, y + 3, name, LCD_BG);
-        } else {
-            lcd_small_text(u, x + 3, y + 3, name, LCD_FG);
-        }
+        char six[CELL_CHARS + 1];
+        squeeze(name, six);
+        if (on) lcd_fill(u, x, y, col_w - 4, CELL_H, LCD_FG);
+        for (int k = 0; six[k]; k++) lcd_glyph(u, x + 2 + k * CELL_W, y + 1, six[k], on ? LCD_BG : LCD_FG);
     }
     lcd_text(u, 0, 14, "Type:");
     snprintf(b, sizeof b, "%s", TYPES[s->mute_type]);
@@ -237,10 +251,10 @@ void mute_frame(struct os *s, struct ui *u, const struct input *in) {
     if (s->mute_type <= MUTE_TRACK_SOLO) snprintf(b, sizeof b, "Tracks %d-%d", s->bank * 16 + 1, s->bank * 16 + 16);
     else if (s->mute_type <= MUTE_PAD_SOLO) snprintf(b, sizeof b, "P%02d Bank %c", kit + 1, 'A' + s->bank);
     else snprintf(b, sizeof b, "Sequences %d-%d", s->bank * 16 + 1, s->bank * 16 + 16);
-    lcd_small_text(u, 4, 64, b, LCD_FG);
+    lcd_text(u, 0, 4, b);
     if (sq->mode != SEQ_STOPPED && sq->next >= 0) {
         snprintf(b, sizeof b, "Playing %d", sq->current + 1);
-        lcd_small_text(u, 200, 64, b, LCD_FG);
+        lcd_text(u, LCD_COLS - (int)strlen(b), 4, b);
     }
     for (int i = 0; i < 16; i++) {
         int n = s->bank * 16 + i, lit = 0;
@@ -249,21 +263,21 @@ void mute_frame(struct os *s, struct ui *u, const struct input *in) {
         case MUTE_TRACK: case MUTE_TRACK_SOLO:
             if (n >= SEQ_TRACKS) break;
             lit = s->mute_type == MUTE_TRACK ? q->track[n].mute : q->track[n].solo;
-            snprintf(top, sizeof top, "T%02d %s", n + 1, lit ? (s->mute_type == MUTE_TRACK ? "MUTE" : "SOLO") : "");
-            snprintf(bottom, sizeof bottom, "%.12s", seq_track_shown(&q->track[n], n) ? q->track[n].name : "(unused)");
+            snprintf(top, sizeof top, "T%02d %s", n + 1, lit ? (s->mute_type == MUTE_TRACK ? "M" : "S") : "");
+            snprintf(bottom, sizeof bottom, "%.15s", seq_track_shown(&q->track[n], n) ? q->track[n].name : "");
             break;
         case MUTE_PAD: case MUTE_PAD_SOLO: {
             const struct os_pad *p = &s->programs[kit].pads[n];
             lit = s->mute_type == MUTE_PAD ? sq->pad_mute[kit][n] : sq->pad_solo[kit][n];
-            snprintf(top, sizeof top, "%c%02d %s", 'A' + n / 16, n % 16 + 1, lit ? (s->mute_type == MUTE_PAD ? "MUTE" : "SOLO") : "");
-            snprintf(bottom, sizeof bottom, "%.12s", p->s ? p->name : "--");
+            snprintf(top, sizeof top, "%c%02d %s", 'A' + n / 16, n % 16 + 1, lit ? (s->mute_type == MUTE_PAD ? "M" : "S") : "");
+            snprintf(bottom, sizeof bottom, "%.15s", p->s ? p->name : "");
             break;
         }
         case MUTE_SEQUENCE:
             if (n >= SEQ_COUNT) break;
             lit = n == next;
             snprintf(top, sizeof top, "S%02d %s", n + 1, n == sq->current ? "<" : "");
-            snprintf(bottom, sizeof bottom, "%.12s", seq_used(&sq->sequence[n]) ? sq->sequence[n].name : "(unused)");
+            snprintf(bottom, sizeof bottom, "%.15s", seq_used(&sq->sequence[n]) ? sq->sequence[n].name : "");
             break;
         }
         cell(u, i, top, bottom, lit);
