@@ -42,6 +42,7 @@ enum { KNOB_CATCH, KNOB_JUMP, KNOB_SCALE, KNOB_MODES };
 enum { PAD_LIGHT_BLUE, PAD_LIGHT_RED, PAD_LIGHT_WHITE, PAD_LIGHT_OFF, PAD_LIGHTS };
 enum { LIT_PADS_ALL, LIT_PADS_SOUND, LIT_PADS }; // Lit Pads: every pad, or only those with a sound
 enum { MUTE_TRACK, MUTE_TRACK_SOLO, MUTE_PAD, MUTE_PAD_SOLO, MUTE_SEQUENCE, MUTE_TYPES };
+enum { PAD_MARK_NONE, PAD_MARK_MUTED, PAD_MARK_PICKED };
 enum { LEVELS_VELOCITY, LEVELS_TUNE };
 enum { RLEN_SEQ, RLEN_DOUBLE, RLEN_MAX };
 // Live Looper: idle; counting in from stopped; waiting for the next pass; recording it; ending; made into a sound; stopped
@@ -441,6 +442,9 @@ struct os {
     int infx_line;                // Input when it is not MIC: FXIN_MONO_L, MONO_R or STEREO
     int64_t fx_save_at;           // when to write the chain to the card, or 0
     int mute_type, cursor_mute, mute_return; // the Track Mute page (MUTE): MUTE_*
+    int mute_held; // the page is up because MUTE is held: back to mute_return when let go (unless it was only a press)
+    int64_t mute_held_ms; // when it went down
+    int mute_peek; // MUTE is down this frame: the pads' lights show the page's mutes already
     int help_return, help_page;   // Help: the page it is about, and which help page shows
     struct master master;
     int master_page, cursor_master, master_return, master_dirty; // the Master Effects page: 0 EQ, 1 Comp
@@ -503,6 +507,13 @@ struct os {
 #define PAD_BRIGHT_LEVELS 6
     int lit_pads;      // Additional Settings 1: LIT_PADS_*
     unsigned pads_have; // a bit a pad of the bank shown: lit by Pad Lights (all, or those with a sound)
+    // A pad flashes when its sound starts, played by hand or by the sequence: the notes started on
+    // each pad of the bank shown as last counted, the slot of its first pad (-1: pads are not sounds
+    // here), and until when each flashes.
+    unsigned pad_started[16], pads_flash;
+    int pad_started_base;
+    int64_t pad_flash_until[16];
+    unsigned char pad_mark[16]; // PAD_MARK_*: a pad of the bank shown that is muted, or picked (soloed, the next sequence)
     // Save/Load (Shift + Pad 16).
     const char *data_dir;         // MPC600S on the card, or NULL (tests point it at a folder)
     int disk_mode, disk_type, disk_which, disk_cursor, disk_return, disk_pos, disk_file, disk_nfiles;
@@ -659,6 +670,8 @@ void mute_open(struct os *s);
 void mute_frame(struct os *s, struct ui *u, const struct input *in);
 void mute_pad(struct os *s, struct ui *u, int i); // a pad on the page, 0..15
 void mute_unmute_all(struct os *s, struct ui *u);  // SHIFT + MUTE: every track unmuted
+// The pads' lights on the page: mark[i] a PAD_MARK_* for each pad of the bank shown.
+void mute_lights(struct os *s, unsigned char mark[16]);
 int help_open(struct os *s, int page); // 1 when the current page has help
 void help_frame(struct os *s, struct ui *u, const struct input *in);
 int help_pages(struct os *s, int screen, int page, int *small); // tests

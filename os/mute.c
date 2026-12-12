@@ -130,6 +130,25 @@ void mute_unmute_all(struct os *s, struct ui *u) {
     os_toast(s, u, "All tracks unmuted");
 }
 
+void mute_lights(struct os *s, unsigned char mark[16]) {
+    struct seq *sq = &s->seq;
+    pthread_mutex_lock(&sq->lock);
+    struct seq_sequence *q = &sq->sequence[sq->current];
+    int kit = q->track[sq->track].kit, next = sq->next >= 0 ? sq->next : sq->current;
+    for (int i = 0; i < 16; i++) {
+        int n = s->bank * 16 + i, muted = 0, picked = 0;
+        switch (s->mute_type) {
+        case MUTE_TRACK: muted = n < SEQ_TRACKS && q->track[n].mute; break;
+        case MUTE_TRACK_SOLO: picked = n < SEQ_TRACKS && q->track[n].solo; break;
+        case MUTE_PAD: muted = sq->pad_mute[kit][n]; break;
+        case MUTE_PAD_SOLO: picked = sq->pad_solo[kit][n]; break;
+        case MUTE_SEQUENCE: picked = n == next; break;
+        }
+        mark[i] = muted ? PAD_MARK_MUTED : picked ? PAD_MARK_PICKED : PAD_MARK_NONE;
+    }
+    pthread_mutex_unlock(&sq->lock);
+}
+
 static void cell(struct ui *u, int i, const char *top, const char *bottom, int lit) {
     int x = (i % 4) * CELL_PX_W, y = GRID_Y + (3 - i / 4) * CELL_PX_H; // pad 1 bottom left, as on the pads
     uint32_t ink = lit ? LCD_BG : LCD_FG;

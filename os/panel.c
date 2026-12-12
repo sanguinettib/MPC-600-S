@@ -87,6 +87,15 @@ int input_down(const struct input *in, int button) {
     return button >= 0 && button < IN_N && (in->down >> button) & 1;
 }
 
+#define CONFIRM_MAX_MS 4000 // a release this long after is not that press's (see the page buttons below)
+
+// MUTE down, by a hand: its note-on came, and a pad was pressed since or it is not CONFIRM_MAX_MS
+// old. (A lone note-on nobody pressed never gets its release: it stops counting then.)
+static int mute_holding(const struct input_dev *dev, long long now) {
+    if (!(dev->confirm_pending >> IN_MUTE & 1)) return 0;
+    return dev->mute_used || now - dev->confirm_ms[IN_MUTE] <= CONFIRM_MAX_MS;
+}
+
 void input_begin(struct input *in, const struct input_dev *dev) {
     memset(in, 0, sizeof *in);
     for (int p = 0; p < 16; p++) in->pad_hit[p] = in->pad_pressure[p] = -1;
@@ -94,6 +103,7 @@ void input_begin(struct input *in, const struct input_dev *dev) {
     in->held = dev->held;
     in->shift = (in->held >> IN_SHIFT) & 1;
     memcpy(in->pad_down, dev->pad_down, sizeof in->pad_down);
+    in->mute_hold = mute_holding(dev, msg_now());
 }
 
 static int pad_threshold = 30; // presses lighter than this are noise (Pad Threshold in Settings)
@@ -154,6 +164,7 @@ static void pad_message(struct input_dev *dev, struct input *in, int kind, int n
             dev->rejected++;
             return;
         }
+        if (dev && mute_holding(dev, now)) dev->mute_used = 1; // held with MUTE: the OS takes it for the Track Mute page
         if (dev) dev->pad_on_vel[p] = value;
         if (dev) dev->pad_down[p] = 1, dev->pad_on_ms[p] = now, dev->pad_hit_ms = now;
         in->pad_hit[p] = value, in->pad_down[p] = 1;
@@ -206,7 +217,6 @@ int panel_take_note(char *out, size_t n) {
                          (1u << IN_LOOP) | (1u << IN_CHOP) | (1u << IN_SAMPLE_SELECT) | (1u << IN_SEQ) | \
                          (1u << IN_SAMPLE_REC) | (1u << IN_PAD_BANK))
 #define CONFIRM_MIN_MS 12   // a finger holds a button longer than this; a glitch does not
-#define CONFIRM_MAX_MS 4000 // a release this long after is not that press's
 
 static void button_message(struct input_dev *dev, struct input *in, int kind, int note, int value) {
     int b = 0;
@@ -221,6 +231,7 @@ static void button_message(struct input_dev *dev, struct input *in, int kind, in
             dev->confirm_pending |= bit;
             dev->confirm_ms[b] = now;
             if (b == IN_PAD_BANK) dev->bank_jumped = 0;
+            if (b == IN_MUTE) dev->mute_used = 0, in->mute_hold = 1;
             if (in->shift) dev->confirm_shift |= bit;
             else dev->confirm_shift &= ~bit;
         } else if (kind == 0x80 || (kind == 0x90 && value == 0)) {
@@ -228,6 +239,15 @@ static void button_message(struct input_dev *dev, struct input *in, int kind, in
             dev->confirm_pending &= ~bit;
             if (b == IN_PAD_BANK && dev->bank_jumped) { // it was held for a jump: no step on top of it
                 dev->bank_jumped = 0;
+                return;
+            }
+            if (b == IN_MUTE) { // (a pad pressed in this same frame is still the page's)
+                int hit = 0;
+                for (int p = 0; p < 16; p++) hit |= in->pad_hit[p] >= 0;
+                if (!hit) in->mute_hold = 0;
+            }
+            if (b == IN_MUTE && dev->mute_used) { // it was held for pads: not a press of its own
+                dev->mute_used = 0;
                 return;
             }
             long long held = now - dev->confirm_ms[b];
@@ -444,6 +464,12 @@ int panel_parse(const unsigned char *b, int n, unsigned char out[][3], int max) 
 void ui_wake(struct ui *u, int ms) {
     if (ms < 1) ms = 1;
     if (!u->wake_ms || ms < u->wake_ms) u->wake_ms = ms;
+}
+
+static void display_frame(const uint32_t *frame);
+
+void ui_present(struct ui *u) {
+    display_frame(u->px);
 }
 
 void ui_quit(struct ui *u) {

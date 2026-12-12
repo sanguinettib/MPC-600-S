@@ -37,6 +37,7 @@ struct input {
     int pad_release[16];  // let go this frame
     int pad_down[16];     // held now
     int bank_jump;        // PAD BANK held and pad 1-8 pressed: bank A-H (1..8) to go to; 0 none
+    int mute_hold;        // MUTE down now: pads pressed meanwhile are the Track Mute page's
     long long pad_us[16];  // when each pad hit this frame came from the panel (monotonic microseconds)
     int pad_late_us[16];   // how long it waited for this frame (0 in the tests): recorded that much earlier
 };
@@ -45,6 +46,7 @@ struct input {
 struct input_dev {
     unsigned held;
     int bank_jumped;            // a jump made while PAD BANK was held: its release steps no bank
+    int mute_used;              // a pad pressed while MUTE was held: its release is not a press of MUTE
     unsigned char pad_eaten[16]; // pads pressed for a jump: their release is not a pad's
     int pad_down[16];
     long long pad_on_ms[16]; // when each pad last went down, to tell a bounce from a press
@@ -104,6 +106,7 @@ struct ui {
 };
 
 void ui_wake(struct ui *u, int ms); // another frame within ms (the soonest asked wins)
+void ui_present(struct ui *u);      // the frame as drawn so far, onto the display now (a long job showing how far it is)
 void ui_quit(struct ui *u);
 void ui_clear(struct ui *u, uint32_t color);
 void ui_led(struct ui *u, int pad, int r, int g, int b);

@@ -1465,6 +1465,30 @@ static void pad_down(struct os *s, struct ui *u, const struct input *in, int i) 
     if (seq_record_hit_late(&s->seq, note, tune, vel, in->pad_late_us[i]) == 0) s->rec_note[i] = note, s->rec_tune[i] = tune;
 }
 
+// NOTE REPEAT pressed with pads already held: they repeat from here on, as if pressed after it.
+// Only the pads that are sounding a note of their own (not one that picked a track, or a step).
+static void repeat_held_pads(struct os *s, const struct input *in) {
+    if (in->held & ((1u << IN_ERASE) | (1u << IN_SAMPLE))) return;
+    int type, channel;
+    active_track(s, &type, &channel);
+    int midi = type == TRACK_MIDI && s->screen != OS_SAMPLE && s->screen != OS_LOOP && s->screen != OS_S600;
+    if (midi && channel <= 0) return;
+    for (int i = 0; i < 16; i++) {
+        if (!in->pad_down[i] || in->pad_hit[i] >= 0 || s->repeat_pad[i]) continue; // (one pressed this frame: handle_pads)
+        if (midi ? s->live_midi[i] < 0 : s->sounding[i] < 0) continue;
+        int slot = s->bank * 16 + i, note = midi ? s->live_midi[i] & 0x7f : slot, tune = 0;
+        int vel = s->full_level ? 127 : s->pad_level[i] > 0 ? s->pad_level[i] : 100;
+        if (s->levels_on && !midi) { // 16 Levels: as pad_down has it
+            note = s->levels_pad;
+            if (s->levels_type == LEVELS_TUNE) tune = s->sounding_key[i];
+            else vel = (i + 1) * 8 - 1;
+        }
+        pad_up(s, i); // the note it holds ends (and its recording): the repeats take over
+        seq_repeat_press_tuned(&s->seq, i, note, tune, vel, midi ? channel : 0, 1);
+        s->repeat_pad[i] = 1;
+    }
+}
+
 static void handle_pads(struct os *s, struct ui *u, const struct input *in) {
     int playable = s->screen != OS_TITLE && s->screen != OS_SHUTDOWN // every working screen
                    && s->rename_what != RENAME_TRACK;                // naming a track: the pads type words
@@ -2450,7 +2474,7 @@ static int bank_of_tracks(const struct os *s) {
 // Lit Pads WITH SOUND: the pads of the bank shown that have a sound. Every pad counts where a
 // pad is not its own sound.
 // (Also says which of them is the selected pad: s->pads_sel.)
-static unsigned pads_with_sound(struct os *s) {
+static unsigned pads_with_sound(struct os *s, int *each_a_sound) {
     int type, channel;
     active_track(s, &type, &channel);
     // As the pad handler has it: pads pick tracks on the mixer's pages, Track Mute by track and
@@ -2466,6 +2490,7 @@ static unsigned pads_with_sound(struct os *s) {
     int on_pad = s->screen == OS_SAMPLE || s->screen == OS_LOOP || s->screen == OS_ZONES || s->screen == OS_WARP || s->screen == OS_BROWSER ||
                  s->screen == OS_RECORD || s->screen == OS_PRINT;
     s->pads_sel = on_pad && sounds && s->selected >= 0 && s->selected / 16 == s->bank ? s->selected % 16 : -1;
+    *each_a_sound = sounds;
     if (s->lit_pads != LIT_PADS_SOUND || !sounds) return 0xffff;
     unsigned have = 0;
     for (int i = 0; i < 16; i++) {
@@ -2474,6 +2499,9 @@ static unsigned pads_with_sound(struct os *s) {
     }
     return have;
 }
+
+#define PAD_FLASH_MS 90
+#define MUTE_PRESS_MS 400 // MUTE down and up within this, no pad pressed: a press, the page stays; longer: it was held, back
 
 static void update_lights(struct ui *u, struct os *s) {
     float pl = atomic_exchange_explicit(&s->engine->peak_l, 0.0f, memory_order_relaxed);
@@ -2493,14 +2521,37 @@ static void update_lights(struct ui *u, struct os *s) {
     atomic_store_explicit(&s->rec.thru, s->input_thru, memory_order_relaxed); // Input Thru, on every page
     ui_button_led(u, IN_NOTE_REPEAT, s->seq.repeat ? 2 : 1);
     ui_button_led(u, IN_PAD_FX, s->screen == OS_PRINT ? 2 : 1);
-    ui_button_led(u, IN_MUTE, s->screen == OS_MUTE ? 2 : 1);
+    ui_button_led(u, IN_MUTE, s->screen == OS_MUTE || s->mute_peek ? 2 : 1);
     int fx_any = 0; // KNOB FX lit while the chain has an effect in it and is on
     for (int i = 0; i < FX_SLOTS; i++) fx_any |= atomic_load_explicit(&s->fx.type[i], memory_order_relaxed) != FX_OFF;
     ui_button_led(u, IN_KNOB_FX, fx_any && atomic_load_explicit(&s->fx.on, memory_order_relaxed) ? 2 : 1);
     seq_lights(u, s);
     if (s->button_lights == BUTTON_OFF) // Button Lights OFF: every button dark
         for (int b = 0; b < IN_N; b++) ui_button_led(u, b, 0);
-    s->pads_have = pads_with_sound(s);
+    int sounds;
+    s->pads_have = pads_with_sound(s, &sounds);
+    memset(s->pad_mark, 0, sizeof s->pad_mark);
+    if (s->screen == OS_MUTE || s->mute_peek) { // the Track Mute page, or MUTE held: what the page mutes, solos or queues
+        mute_lights(s, s->pad_mark);
+        s->pads_have = 0xffff, s->pads_sel = -1; // (a pad is not its sound here: every pad lights)
+    } else if (sounds) { // where a pad is its sound: the ones Pad Mute has muted
+        for (int i = 0; i < 16; i++)
+            if (s->seq.pad_mute[s->program][s->bank * 16 + i]) s->pad_mark[i] = PAD_MARK_MUTED;
+    }
+    // A pad whose sound has started since the last frame flashes, on the pages where a pad is its sound.
+    int pad_mutes = (s->screen == OS_MUTE || s->mute_peek) && (s->mute_type == MUTE_PAD || s->mute_type == MUTE_PAD_SOLO);
+    int base = sounds || pad_mutes ? s->program * ENGINE_PROGRAM_PADS + s->bank * 16 : -1;
+    int64_t now = now_ms(u);
+    s->pads_flash = 0;
+    for (int i = 0; i < 16; i++) {
+        unsigned n = base >= 0 ? atomic_load_explicit(&s->engine->started[base + i], memory_order_relaxed) : 0;
+        if (base < 0 || base != s->pad_started_base) s->pad_flash_until[i] = 0; // another bank or page: nothing to flash yet
+        else if (n != s->pad_started[i]) s->pad_flash_until[i] = now + PAD_FLASH_MS;
+        s->pad_started[i] = n;
+        if (s->pad_flash_until[i] > now) s->pads_flash |= 1u << i;
+    }
+    s->pad_started_base = base;
+    if (s->pad_lights != PAD_LIGHT_OFF && (s->pads_flash || s->seq.mode != SEQ_STOPPED)) ui_wake(u, 25); // (seen, and over, in time)
     prefs_pad_lights(s, u);
     if (atomic_load_explicit(&s->engine->voices, memory_order_relaxed) > 0 || s->meter_l > 0.01f || s->meter_r > 0.01f)
         ui_wake(u, 33);
@@ -3226,6 +3277,10 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
         s->screen == OS_ARPEDIT || s->screen == OS_MULTI || s->screen == OS_INSERT || s->screen == OS_COPYEV ||
         s->screen == OS_COPYBARS || s->screen == OS_OUTS || s->screen == OS_RACK) {
         if (input_down(in, IN_MUTE) && !in->shift) mute_open(s); // the Track Mute page
+        // MUTE down: the page at once, for as long as MUTE is held. (Let go again quickly with no
+        // pad pressed, it was a press of MUTE: the page stays. See below.)
+        if (in->mute_hold && !in->shift && s->screen != OS_MUTE)
+            s->mute_return = s->screen, s->screen = OS_MUTE, s->cursor_mute = 0, s->mute_held = 1, s->mute_held_ms = now_ms(u);
         if (input_down(in, IN_MUTE) && in->shift) mute_unmute_all(s, u); // UNMUTE ALL
         if (input_down(in, IN_SAMPLE_REC) && in->shift) { // the main page: back a bar. Elsewhere: help
             if (s->screen == OS_MAIN) seq_locate_bar(&s->seq, -1);
@@ -3309,9 +3364,17 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
         else seq_copyev_open(s);
         ui_wake(u, 1);
     }
+    s->mute_peek = in->mute_hold && !in->shift;
+    if (s->mute_peek) ui_wake(u, 250); // (a MUTE nobody pressed stops counting as held by itself)
+    if (s->mute_held && !in->mute_hold) { // MUTE let go: back where it was held from, unless it was only pressed
+        int pressed = input_down(in, IN_MUTE) && now_ms(u) - s->mute_held_ms < MUTE_PRESS_MS;
+        if (s->screen == OS_MUTE && !pressed) s->screen = s->mute_return == OS_MUTE ? OS_MAIN : s->mute_return;
+        s->mute_held = 0;
+        ui_wake(u, 1);
+    }
     // Note Repeat works while NOTE REPEAT is held. Shift + NOTE REPEAT: the page for its rate.
     if (input_down(in, IN_NOTE_REPEAT) && in->shift && s->screen != OS_TITLE) seq_repeat_open(s);
-    else if (input_down(in, IN_NOTE_REPEAT)) seq_set_repeat(&s->seq, 1);
+    else if (input_down(in, IN_NOTE_REPEAT)) seq_set_repeat(&s->seq, 1), repeat_held_pads(s, in);
     else if (in->up & (1u << IN_NOTE_REPEAT)) seq_set_repeat(&s->seq, 0);
     // Held with it, B1-B3 switch to another rate for as long as they are held. The screen
     // underneath does not see them.

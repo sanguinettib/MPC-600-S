@@ -7,6 +7,7 @@
 // sample is written at 44.1 kHz, 16 bits, with its start and end in the Akai "smpl" chunk.
 #include "mpc_templates.h"
 #include "os.h"
+#include "wav.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -98,10 +99,11 @@ static int write_wav(const char *path, const struct sample *x, int32_t start, in
             float v = x->data[a * x->channels + sc] * (1 - t) + x->data[b * x->channels + sc] * t;
             long q = lrintf(v * 32768.0f); // the inverse of reading: 16-bit sounds come back exact
             buf[nb++] = (int16_t)(q > 32767 ? 32767 : q < -32768 ? -32768 : q);
-            if (nb == 1024) ok &= fwrite(buf, 2, (size_t)nb, f) == (size_t)nb, nb = 0;
+            if (nb == 1024) ok &= fwrite(buf, 2, (size_t)nb, f) == (size_t)nb, save_progress_wrote(f, 2L * nb, 0), nb = 0;
         }
     }
     if (nb) ok &= fwrite(buf, 2, (size_t)nb, f) == (size_t)nb;
+    if (ok) save_progress_wrote(f, 2L * nb, 1);
     ok &= fclose(f) == 0;
     return ok ? 0 : -1;
 }

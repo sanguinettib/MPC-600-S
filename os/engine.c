@@ -473,6 +473,7 @@ static void note_on(struct engine *e, const struct event *ev, int offset) {
         ev = &multi;
     }
     struct voice *first = start_voice(e, ev, offset, 0);
+    if (first && ev->pad >= 0 && ev->pad < ENGINE_SLOTS) atomic_fetch_add_explicit(&e->started[ev->pad], 1, memory_order_relaxed);
     elog(e, ev->restart ? ELOG_SEQ_ON : ELOG_LIVE_ON, ev->pad, ev->key, first ? (int)(first - e->voice) : -1, offset);
     if (first && ev->p.synth && ev->p.layers == 2 && ev->s2) { // the S600's second layer
         struct event two = *ev;
@@ -487,6 +488,7 @@ static void note_on(struct engine *e, const struct event *ev, int offset) {
     struct event other = {.type = EV_ON, .pad = also, .vel = ev->vel, .s = e->pad[also].s, .p = e->pad[also].p,
                           .track = ev->track, .track_cut = ev->track_cut, .track_pan = ev->track_pan};
     struct voice *v = start_voice(e, &other, offset, 0);
+    if (v) atomic_fetch_add_explicit(&e->started[also], 1, memory_order_relaxed);
     // It ends with the note that started it: an S600 sound holds until released, and nothing
     // else would release the other pad's voice.
     if (v) v->also_of = ev->pad + 1, v->also_key = ev->key;

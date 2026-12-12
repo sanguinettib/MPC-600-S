@@ -373,12 +373,19 @@ void prefs_pad_lights(struct os *s, struct ui *u) {
     // The selected pad, to be told from the rest at any brightness: white, or amber among white ones.
     static const int SEL[PAD_LIGHTS][3] = {{127, 127, 127}, {127, 127, 127}, {127, 60, 0}, {0, 0, 0}};
     float bright = BRIGHT[clampi(s->pad_bright, 1, PAD_BRIGHT_LEVELS) - 1];
+    // A muted pad (or track): another colour, and dimmer than the pads that play. Red; white among red ones.
+    static const int MUTED[PAD_LIGHTS][3] = {{127, 0, 0}, {127, 127, 127}, {127, 0, 0}, {0, 0, 0}};
     for (int i = 0; i < 16; i++) {
-        int sel = i == s->pads_sel;
-        const int *c = sel ? SEL[s->pad_lights] : RGB[s->pad_lights];
+        int mark = s->pad_mark[i], muted = mark == PAD_MARK_MUTED;
+        int sel = i == s->pads_sel || mark == PAD_MARK_PICKED; // (a soloed one, the next sequence: as the selected pad)
+        const int *c = muted ? MUTED[s->pad_lights] : sel ? SEL[s->pad_lights] : RGB[s->pad_lights];
         float k = s->pad_level[i] > 0 ? 1.0f - 0.65f * s->pad_level[i] / 127.0f : 1.0f;
-        k *= sel && bright < 0.5f ? 0.5f : bright; // (the selected one never very dim)
-        if (!sel && !(s->pads_have >> i & 1)) k = 0; // no sound on it: dark (the selected pad shows, empty or not)
+        if (muted) k *= bright * 0.6f < 0.12f ? 0.12f : bright * 0.6f; // (never too dim to see)
+        else k *= sel && bright < 0.5f ? 0.5f : bright; // (the selected one never very dim)
+        // Its sound just started: a flash, to full from a dim light, down from a bright one. (Not
+        // under a finger: the pad pressed is dimmer already.)
+        if ((s->pads_flash >> i & 1) && !s->pad_level[i]) k = k >= 0.6f ? k * 0.3f : 1.0f;
+        if (!sel && !muted && !(s->pads_have >> i & 1)) k = 0; // no sound on it: dark (the selected pad shows, empty or not)
         int rgb[3];
         for (int j = 0; j < 3; j++) rgb[j] = c[j] && k > 0 ? clampi((int)(c[j] * k + 0.5f), 1, 127) : 0;
         ui_led(u, i, rgb[0], rgb[1], rgb[2]);

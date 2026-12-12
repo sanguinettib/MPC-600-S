@@ -1717,6 +1717,73 @@ static void trimmed(const char *in, char *out, size_t n) { // the name without t
     for (size_t l = strlen(out); l > 0 && out[l - 1] == ' '; l--) out[l - 1] = 0;
 }
 
+// What is happening, plainly, in a box over the page; bar >= 0: a bar under it, that many of
+// BUSY_BAR_W pixels full.
+#define BUSY_BAR_W (UI_W - 2 * LCD_X - 24)
+static void busy_box(struct ui *u, const char *what, int bar) {
+    lcd_fill(u, LCD_X, 5 * CELL_H - 4, UI_W - 2 * LCD_X, 3 * CELL_H + 8, LCD_FG);
+    char b[48];
+    snprintf(b, sizeof b, "%.24s", what);
+    lcd_inverse(u, (LCD_COLS - (int)strlen(b)) / 2, 5, b);
+    if (bar < 0) {
+        lcd_inverse(u, (LCD_COLS - 14) / 2, 7, "Please wait...");
+        return;
+    }
+    int x = LCD_X + 12, y = 7 * CELL_H, h = 12;
+    lcd_fill(u, x - 2, y, BUSY_BAR_W + 4, 1, LCD_BG), lcd_fill(u, x - 2, y + h - 1, BUSY_BAR_W + 4, 1, LCD_BG);
+    lcd_fill(u, x - 2, y, 1, h, LCD_BG), lcd_fill(u, x + BUSY_BAR_W + 1, y, 1, h, LCD_BG);
+    if (bar > 0) lcd_fill(u, x, y + 2, bar > BUSY_BAR_W ? BUSY_BAR_W : bar, h - 4, LCD_BG);
+}
+
+// A save under way: the page as it was drawn before it began, and the box's bar as far as the
+// sounds have reached the card.
+static struct {
+    struct ui *u;
+    uint32_t page[UI_W * UI_H];
+    int have_page, bar;
+    char what[40];
+} saving;
+
+static void save_show(void *ctx, long long done, long long total) {
+    (void)ctx;
+    int bar = total > 0 ? (int)(done * BUSY_BAR_W / total) : 0;
+    if (bar > BUSY_BAR_W) bar = BUSY_BAR_W;
+    if (bar == saving.bar || !saving.u || !saving.u->px) return;
+    saving.bar = bar;
+    if (saving.have_page) memcpy(saving.u->px, saving.page, sizeof saving.page);
+    busy_box(saving.u, saving.what, bar);
+    ui_present(saving.u);
+}
+
+// The bytes of sound a save of this type writes (about, for the 16-bit ones made at 44.1 kHz);
+// 0 where there is no sound in it.
+static long long save_bytes(struct os *s, int t) {
+    struct sound_list l = {0};
+    int from = 0, to = -1, width = 4, akai = 0; // the programs whose sounds go, bytes a sample
+    if (t == DISK_PROJECT || t == DISK_AUTOLOAD) to = OS_PROGRAMS - 1;
+    else if (t == DISK_PROGRAM) from = to = clampi(s->disk_which, 0, OS_PROGRAMS - 1);
+    else if (t == DISK_XPM) from = to = clampi(s->disk_which, 0, OS_PROGRAMS - 1), width = 3;
+    else if (t == DISK_XLPGM && !which_all(s)) from = to = clampi(s->disk_which, 0, OS_PROGRAMS - 1), akai = 1;
+    else if (t == DISK_XLPGM || t == DISK_XLPRJ || t == DISK_MPCPRJ) to = OS_PROGRAMS - 1, akai = 1;
+    else if (is_sound(t) && s->pads[s->selected].s) sound_index(&l, s->pads[s->selected].s), width = t == DISK_SND ? 2 : 3, akai = t == DISK_SND;
+    for (int g = from; g <= to; g++)
+        for (int i = 0; i < OS_PADS; i++)
+            if (s->programs[g].pads[i].s) sound_index(&l, s->programs[g].pads[i].s);
+    if (t == DISK_PROJECT || t == DISK_AUTOLOAD)
+        for (int m = 0; m < s->nmemory; m++) sound_index(&l, s->memory[m].s);
+    long long bytes = 0;
+    for (int i = 0; i < l.n; i++) {
+        const struct sample *x = l.s[i];
+        long long frames = x->frames;
+        int ch = x->channels;
+        if (akai) ch = ch > 1 ? 2 : 1, width = 2;
+        if (akai && t != DISK_SND && x->rate > 0 && x->rate != 44100) frames = frames * 44100 / x->rate;
+        bytes += frames * ch * width;
+    }
+    free(l.s);
+    return bytes;
+}
+
 // The action itself, a frame after its key, so "Working..." shows first.
 static void perform(struct os *s, struct ui *u, int action) {
     char name[64], path[700], msg[48];
@@ -2264,7 +2331,17 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
     if (s->disk_pending) { // drawn "Working..." last frame: now it happens
         int a = s->disk_pending;
         s->disk_pending = 0;
+        long long bytes = a == 'S' ? save_bytes(s, s->disk_type) : 0;
+        if (bytes > 0) { // a save with sounds in it: the bar fills as they reach the card
+            saving.u = u, saving.bar = -1;
+            save_progress_begin(bytes, save_show, 0);
+        }
         perform(s, u, a);
+        if (bytes > 0) {
+            save_progress_end();
+            saving.u = 0, saving.have_page = 0;
+            ui_clear(u, LCD_BG); // the page again, from nothing
+        }
     }
     if (!s->data_dir) {
         lcd_rule(u, TITLE_ROW, "Save/Load");
@@ -2660,11 +2737,13 @@ folder_row:
         else if (act == 'D') snprintf(a, sizeof a, "Deleting");
         else if (act == 'N') snprintf(a, sizeof a, "Making folder");
         else snprintf(a, sizeof a, "Renaming");
-        lcd_fill(u, LCD_X, 5 * CELL_H - 4, UI_W - 2 * LCD_X, 3 * CELL_H + 8, LCD_FG);
-        char b[48];
-        snprintf(b, sizeof b, "%.24s", a);
-        lcd_inverse(u, (LCD_COLS - (int)strlen(b)) / 2, 5, b);
-        lcd_inverse(u, (LCD_COLS - 14) / 2, 7, "Please wait...");
+        int bar = act == 'S' && save_bytes(s, s->disk_type) > 0 ? 0 : -1; // sounds to write: the bar, empty
+        if (bar == 0) { // the page under the box, kept for the bar's frames
+            memcpy(saving.page, u->px, sizeof saving.page);
+            saving.have_page = 1;
+            snprintf(saving.what, sizeof saving.what, "%s", a);
+        }
+        busy_box(u, a, bar);
         ui_wake(u, 1);
     }
 }

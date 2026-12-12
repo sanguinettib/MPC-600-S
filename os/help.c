@@ -190,7 +190,7 @@ static const struct {
      "Input Thru: MUTE keeps the input out of the take, RECORD puts it in.\n"
      "Opened with Shift+Pad 11."},
     {OS_REPEAT, -1, "Note Repeat",
-     "Hold NOTE REPEAT, then hold pads: they repeat at the Rate. Press harder for louder.\n"
+     "Hold NOTE REPEAT and hold pads, in either order: they repeat at the Rate. Press harder for louder.\n"
      "1/8, 1/16 and 1/32 take the swing.\n"
      "B2 <Rate> steps the rate; the slider runs through them too.\n"
      "K1 the rate. Arpeggiator: K2 the category, K3 the pattern.\f"
@@ -494,7 +494,9 @@ static const struct {
      "Tip: they suit loud, normalized material."},
     {OS_MUTE, -1, "Track Mute",
      "Pads mute tracks, solo them, mute or solo single pads, or queue sequences.\n"
-     "B1 <Type> changes which. PAD BANK shows the next sixteen.\f"
+     "B1 <Type> changes which. PAD BANK shows the next sixteen.\n"
+     "Hold MUTE, from any page: the page is up while MUTE is held, then back. A quick press: it stays.\n"
+     "A muted pad lights red (white if Pad Lights is RED).\f"
      "<All Off> clears the type shown.\n"
      "SHIFT+MUTE (UNMUTE ALL), on any page: every track unmuted.\n"
      "Next Seq: with the wheel on every type: the sequence that plays next.\f"

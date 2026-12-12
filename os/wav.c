@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define WAV_MAX_BYTES (256u * 1024u * 1024u)
 
@@ -108,6 +109,32 @@ struct sample *wav_load_start(const char *path, size_t max_bytes) {
     return load_file(path, max_bytes, 1);
 }
 
+static struct {
+    void (*show)(void *ctx, long long done, long long total);
+    void *ctx;
+    long long done, total;
+    long waiting; // written, not yet known to be on the card
+} progress;
+
+void save_progress_begin(long long total, void (*show)(void *ctx, long long done, long long total), void *ctx) {
+    progress.show = show, progress.ctx = ctx, progress.total = total, progress.done = 0, progress.waiting = 0;
+    if (show) show(ctx, 0, total);
+}
+
+void save_progress_end(void) {
+    progress.show = 0;
+}
+
+void save_progress_wrote(FILE *f, long bytes, int last) {
+    if (!progress.show) return;
+    progress.waiting += bytes;
+    if (progress.waiting < SAVE_CHUNK && !last) return;
+    // Onto the card now: left to the system, the bar would be full long before the card had it all.
+    if (fflush(f) == 0) fsync(fileno(f));
+    progress.done += progress.waiting, progress.waiting = 0;
+    progress.show(progress.ctx, progress.done, progress.total);
+}
+
 // Writes a sound as a WAV: bits 32 is float (exact), 24 or 16 PCM (for other gear), at the
 // sound's own rate and channels. 0, or -1 when the file could not be written.
 int wav_save(const char *path, const struct sample *s, int bits) {
@@ -146,7 +173,9 @@ int wav_save(const char *path, const struct sample *s, int bits) {
             for (int b = 0; b < bytes; b++) buf[k * bytes + b] = (unsigned char)(q >> (8 * b));
         }
         ok = fwrite(buf, (size_t)bytes, (size_t)k, f) == (size_t)k;
+        if (ok) save_progress_wrote(f, (long)k * bytes, 0);
     }
+    if (ok) save_progress_wrote(f, 0, 1);
     if (fclose(f) != 0) ok = 0;
     return ok ? 0 : -1;
 }

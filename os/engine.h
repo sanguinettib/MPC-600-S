@@ -198,6 +198,7 @@ struct engine {
     atomic_uchar playing[ENGINE_SLOTS];
     atomic_int play_pos[ENGINE_SLOTS]; // each pad's newest voice: where it is in its sound (frames), -1 none (the screens' playhead)
     atomic_int voices;
+    atomic_uint started[ENGINE_SLOTS]; // the notes started on each pad so far, by hand or by the sequence (the pads' lights flash)
     _Atomic float peak_l, peak_r;
     // The audio thread's copy of every pad, kept current by EV_SET_PAD and EV_UPDATE,
     // so the sequencer can play pads without reaching into the UI's data.

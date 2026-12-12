@@ -6405,8 +6405,8 @@ static void test_fx_all(void) {
     { // DUAL DELAYS: its INPUT picks the bus our sound goes in on, BUS1 (350/700 ms) or BUS2 (50/60 ms)
         int type = FX_A_HALL + 3, in = fx_param_count(type) - 1;
         CHECK(strcmp(fx_name(type), "DUAL DELAYS") == 0 && strcmp(fx_param_name(type, in), "INPUT") == 0);
-        float at[2];
-        for (int bus = 0; bus < 2; bus++) {
+        float at[2] = {0};
+        for (int bus = 0; bus < 2 && in >= 0; bus++) { // in < 0: a build without the ASR-10 effects
             fx_set(f, type);
             f->p[in] = bus;
             memset(b, 0, sizeof b);
@@ -8020,6 +8020,187 @@ static void test_stereo_enhancer(void) {
     fx_process(f, b, 2048);
     CHECK(b[1] == 1 && fabsf(b[0]) < 0.01f);
     fx_free(f);
+}
+
+// MUTE held with pads: the Track Mute page while it is held, then back where it was held from; a
+// press of MUTE alone opens the page as ever. The pads' lights show what is muted.
+static void test_mute_hold(void) {
+    struct input_dev dev = {0};
+    struct input in;
+    const unsigned char mute_on[3] = {0x90, 43, 127}, mute_off[3] = {0x80, 43, 0};
+    const unsigned char pad2_on[3] = {0x99, INPUT_PAD_NOTE[1], 100}, pad2_off[3] = {0x89, INPUT_PAD_NOTE[1], 0};
+    struct timespec ts = {0, 30 * 1000000};
+    input_begin(&in, &dev), input_push(&dev, &in, mute_on);
+    CHECK(in.mute_hold && !input_down(&in, IN_MUTE));
+    input_begin(&in, &dev);
+    CHECK(in.mute_hold); // still down, the frame after
+    input_push(&dev, &in, pad2_on);
+    CHECK(in.pad_hit[1] == 100 && dev.mute_used); // the pad comes through, for the OS to take
+    input_begin(&in, &dev), input_push(&dev, &in, pad2_off);
+    nanosleep(&ts, 0);
+    input_begin(&in, &dev), input_push(&dev, &in, mute_off);
+    CHECK(!in.mute_hold && !input_down(&in, IN_MUTE) && dev.ghosts == 0); // held for pads: not a press
+    input_begin(&in, &dev), input_push(&dev, &in, mute_on);
+    nanosleep(&ts, 0);
+    input_begin(&in, &dev), input_push(&dev, &in, mute_off);
+    CHECK(input_down(&in, IN_MUTE) && !in.mute_hold); // alone: the press that opens the page
+    input_begin(&in, &dev), input_late_releases(&dev, &in);
+    // The pad and MUTE's release read in one frame: the pad is still the page's.
+    input_begin(&in, &dev), input_push(&dev, &in, mute_on);
+    nanosleep(&ts, 0);
+    input_begin(&in, &dev), input_push(&dev, &in, pad2_on), input_push(&dev, &in, mute_off);
+    CHECK(in.mute_hold && in.pad_hit[1] == 100 && !input_down(&in, IN_MUTE));
+    input_begin(&in, &dev);
+    CHECK(!in.mute_hold);
+
+    seq_fresh();
+    load_pad(0), load_pad(1);
+    os.pad_lights = PAD_LIGHT_WHITE, os.pad_bright = PAD_BRIGHT_LEVELS;
+    struct seq_sequence *q = &os.seq.sequence[os.seq.current];
+    in = blank();
+    in.mute_hold = 1;
+    frame(&in);
+    CHECK(os.screen == OS_MUTE && os.mute_held && os.mute_peek); // held: the page at once
+    struct input let_go = blank();
+    frame(&let_go);
+    CHECK(os.screen == OS_MAIN); // let go with no pad and no press (held too long for one): back
+    frame(&in);
+    let_go.down = let_go.held = 1u << IN_MUTE; // down and up quickly: the press, as the panel gives it
+    frame(&let_go);
+    CHECK(os.screen == OS_MUTE && !os.mute_held); // the page stays
+    os.screen = OS_MAIN;
+    frame(&in);
+    in.pad_hit[1] = 100, in.pad_down[1] = 1;
+    frame(&in);
+    CHECK(os.screen == OS_MUTE && q->track[1].mute && os.sounding[1] == -1); // the pad mutes track 2, and plays nothing
+    in = blank();
+    in.mute_hold = 1, in.pad_release[1] = 1;
+    struct ui u = {.px = px, .now_ms = 1000, .track_led = -1};
+    os_frame(&u, &in, &os);
+    CHECK(os.screen == OS_MUTE && u.nled == 16);
+    CHECK(u.led[1].r > 0 && u.led[1].g == 0 && u.led[1].b == 0); // track 2: muted, red
+    CHECK(u.led[0].r == 127 && u.led[0].g == 127 && u.led[0].b == 127); // track 1 plays: as the pads are lit
+    in = blank();
+    frame(&in);
+    CHECK(os.screen == OS_MAIN && q->track[1].mute && !os.mute_held); // MUTE let go: back, the mute stays
+    tap(IN_MUTE);
+    CHECK(os.screen == OS_MUTE); // a press alone: the page, to stay
+    in = blank();
+    in.mute_hold = 1, in.pad_hit[1] = 100, in.pad_down[1] = 1;
+    frame(&in);
+    in = blank();
+    frame(&in);
+    CHECK(os.screen == OS_MUTE && !q->track[1].mute); // held on the page itself: it stays up
+    // Pad Mute, on a page where each pad is its sound: the muted pad's light says so.
+    os.screen = OS_MAIN;
+    os.seq.pad_mute[os.program][1] = 1;
+    struct ui u2 = {.px = px, .now_ms = 1000, .track_led = -1};
+    in = blank();
+    os_frame(&u2, &in, &os);
+    CHECK(u2.led[1].r > 0 && u2.led[1].g == 0 && u2.led[1].b == 0 && u2.led[0].g == 127);
+    os.seq.pad_mute[os.program][1] = 0;
+}
+
+// A pad flashes when its sound starts, from the sequence as from a hand: down from a bright
+// light, up to full from a dim one, and over in a tenth of a second.
+static void test_pad_flash(void) {
+    seq_fresh();
+    load_pad(0), load_pad(1);
+    os.pad_lights = PAD_LIGHT_WHITE, os.pad_bright = PAD_BRIGHT_LEVELS;
+    struct input idle = blank();
+    struct ui u = {.px = px, .now_ms = 1000, .track_led = -1};
+    os_frame(&u, &idle, &os);
+    CHECK(u.led[0].r == 127 && u.led[1].r == 127 && !os.pads_flash);
+    engine_play_pad(&e, 1, 100, 0); // as the sequence plays it
+    struct ui u1 = {.px = px, .now_ms = 1010, .track_led = -1};
+    os_frame(&u1, &idle, &os);
+    CHECK(os.pads_flash == 2 && u1.led[1].r > 0 && u1.led[1].r < 60 && u1.led[0].r == 127 && u1.wake_ms > 0 && u1.wake_ms <= 25);
+    struct ui u2 = {.px = px, .now_ms = 1150, .track_led = -1};
+    os_frame(&u2, &idle, &os);
+    CHECK(!os.pads_flash && u2.led[1].r == 127); // over
+    os.pad_bright = 1; // dim pads flash up
+    engine_play_pad(&e, 1, 100, 0);
+    struct ui u3 = {.px = px, .now_ms = 1200, .track_led = -1};
+    os_frame(&u3, &idle, &os);
+    CHECK(u3.led[1].r == 127 && u3.led[0].r < 30);
+    os.bank = 1; // another bank: its pads do not flash for what played on this one
+    engine_play_pad(&e, 17, 100, 0), engine_play_pad(&e, 1, 100, 0);
+    struct ui u4 = {.px = px, .now_ms = 1400, .track_led = -1};
+    os_frame(&u4, &idle, &os);
+    CHECK(!os.pads_flash);
+    os.bank = 0;
+    for (int i = 0; i < 4; i++) render(1024);
+}
+
+// NOTE REPEAT pressed with a pad already held: the pad repeats, as if pressed after it.
+static void test_repeat_held_pad(void) {
+    seq_fresh();
+    load_pad(0);
+    struct input in = blank();
+    in.pad_hit[0] = 100, in.pad_down[0] = 1;
+    frame(&in);
+    CHECK(os.sounding[0] >= 0 && !os.seq.rep[0].on);
+    in = blank();
+    in.pad_down[0] = 1;
+    in.down = in.held = 1u << IN_NOTE_REPEAT;
+    frame(&in);
+    CHECK(os.seq.repeat && os.repeat_pad[0] && os.seq.rep[0].on && os.seq.rep[0].note == 0 && os.sounding[0] == -1);
+    in = blank();
+    in.pad_down[0] = 1, in.held = (1u << IN_NOTE_REPEAT) | (1u << IN_B3), in.down = 1u << IN_B3;
+    frame(&in);
+    CHECK(os.seq.rep_alt == seq_repeat_alt(os.seq.rep_rate, 2) && os.seq.rep[0].on); // and B3 switches its rate
+    in = blank();
+    in.pad_release[0] = 1, in.held = 1u << IN_NOTE_REPEAT, in.up = 1u << IN_B3;
+    frame(&in);
+    CHECK(!os.seq.rep[0].on && !os.repeat_pad[0]);
+    in = blank();
+    in.up = 1u << IN_NOTE_REPEAT;
+    frame(&in);
+    CHECK(!os.seq.repeat);
+}
+
+static long long progress_done, progress_total;
+static int progress_calls, progress_back;
+
+static void progress_seen(void *ctx, long long done, long long total) {
+    (void)ctx;
+    if (done < progress_done) progress_back = 1;
+    progress_done = done, progress_total = total, progress_calls++;
+}
+
+// Saving shows how far it is: the sound files count their bytes as they reach the card, and the
+// Save page's own count of the bytes to come is the count they reach.
+static void test_save_progress(const char *shot_dir) {
+    seq_fresh();
+    char dir[] = "/tmp/claude-mpc-progress-XXXXXX";
+    CHECK(mkdtemp(dir) != 0);
+    os_pad_load(&os, 0, constant(600000), "Long"); // 2.4 MB as a float WAV: more than two chunks
+    os_pad_load(&os, 1, constant(1000), "Short");
+    progress_done = progress_calls = progress_back = 0;
+    save_progress_begin(4 * 601000, progress_seen, 0);
+    CHECK(disk_project_save(&os, dir) == 0);
+    save_progress_end();
+    CHECK(progress_done == 4 * 601000 && progress_total == progress_done && progress_calls >= 4 && !progress_back);
+    int calls = progress_calls;
+    CHECK(disk_project_save(&os, dir) == 0); // no bar asked for: nothing said
+    CHECK(progress_calls == calls);
+    // On the page: the box has a bar, and the save leaves the page as it was.
+    os.data_dir = dir;
+    memset(os.disk_last_saved, 0, sizeof os.disk_last_saved);
+    memset(os.disk_last, 0, sizeof os.disk_last);
+    struct input idle = blank();
+    disk_open(&os, DISK_SAVE, DISK_PROJECT);
+    frame(&idle);
+    tap(IN_B3); // <Save>: the box, its bar empty
+    CHECK(os.disk_pending == 'S');
+    if (shot_dir) write_shot(shot_dir, "save_progress");
+    int x = LCD_X + 12, y = 7 * CELL_H;
+    CHECK(px[y * UI_W + x - 2] == lcd_bg && px[(y + 6) * UI_W + x + 4] != lcd_bg); // the bar's frame, nothing in it
+    frame(&idle);
+    CHECK(os.disk_pending == 0 && os.disk_nfiles >= 1);
+    os.screen = OS_MAIN, os.data_dir = 0;
+    memset(os.disk_last_saved, 0, sizeof os.disk_last_saved);
+    memset(os.disk_last, 0, sizeof os.disk_last);
 }
 
 // PAD BANK held, pad 1-8: straight to bank A-H. The pad plays nothing, and letting PAD BANK go
@@ -10708,6 +10889,7 @@ static void test_prefs(const char *shot_dir) {
         int was = os.pad_lights, bank = os.bank, sel = os.selected;
         os.pad_lights = PAD_LIGHT_WHITE, os.bank = 0, os.selected = 0;
         memset(os.pad_level, 0, sizeof os.pad_level);
+        memset(os.pad_flash_until, 0, sizeof os.pad_flash_until); // (the test's clock stands still: a pad played above would flash on)
         os.cursor_prefs = 35;
         CHECK(os.pad_bright == PAD_BRIGHT_LEVELS);
         in = blank(), in.encoder = -2;
@@ -12914,6 +13096,10 @@ int main(int argc, char **argv) {
     test_onsets();
     test_step_sound();
     test_audio_poll();
+    test_mute_hold();
+    test_repeat_held_pad();
+    test_pad_flash();
+    test_save_progress(argc > 1 ? argv[1] : 0);
     test_shutdown(argc > 1 ? argv[1] : 0);
     if (asr_missed) printf("(%d checks of the ASR-10 effects not counted: they are not in this build)\n", asr_missed);
     printf("%d checks, %d failed\n", checks, failures);

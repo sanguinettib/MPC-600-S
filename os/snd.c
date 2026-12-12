@@ -19,6 +19,7 @@
 // (OS 3.12, in MAME): it loads such a file with its length and tune, and saves one like it.
 // Which header a file has: the one its length fits, frames x 2 bytes x channels after it.
 #include "snd.h"
+#include "wav.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -117,10 +118,11 @@ int snd_save(const char *path, const struct sample *s, const struct snd_info *in
             float v = s->data[(int64_t)i * s->channels + (c < s->channels ? c : 0)] * 32768.0f;
             int x = v >= 32767.0f ? 32767 : v <= -32768.0f ? -32768 : (int)(v < 0 ? v - 0.5f : v + 0.5f);
             buf[n++] = x & 255, buf[n++] = (x >> 8) & 255;
-            if (n == sizeof buf) ok = fwrite(buf, 1, n, f) == n, n = 0;
+            if (n == sizeof buf) ok = fwrite(buf, 1, n, f) == n, save_progress_wrote(f, (long)n, 0), n = 0;
         }
-        if (ok && n) ok = fwrite(buf, 1, n, f) == n;
+        if (ok && n) ok = fwrite(buf, 1, n, f) == n, save_progress_wrote(f, (long)n, 0);
     }
+    if (ok) save_progress_wrote(f, 0, 1);
     if (fclose(f) != 0) ok = 0;
     return ok ? 0 : -1;
 }
