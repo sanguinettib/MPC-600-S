@@ -6,7 +6,7 @@ Sampler and sequencer OS for the **Akai MPC Sample**, based on the design of the
 
 ## This fork
 
-This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. To try them without compiling, download **[MPC-600-S-OS-v2.1C-fork.3.zip](https://github.com/sanguinettib/MPC-600-S/releases/download/v2.1C-fork.3/MPC-600-S-OS-v2.1C-fork.3.zip)** ([release notes](https://github.com/sanguinettib/MPC-600-S/releases/tag/v2.1C-fork.3)) and install it as described under Install. The Download section further down is the original's: its manual, Quick Start and Stems models are in the [original releases](https://github.com/LA-2500/MPC-600-S/releases), and the OS there does not include these features.
+This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. To try them without compiling, download **[MPC-600-S-OS-v2.2A-fork.1.zip](https://github.com/sanguinettib/MPC-600-S/releases/download/v2.2A-fork.1/MPC-600-S-OS-v2.2A-fork.1.zip)** ([release notes](https://github.com/sanguinettib/MPC-600-S/releases/tag/v2.2A-fork.1)) and install it as described under Install. The Download section further down is the original's: its manual, Quick Start and Stems models are in the [original releases](https://github.com/LA-2500/MPC-600-S/releases), and the OS there does not include these features.
 
 Tested only on an MPC Sample with stock firmware 1.3.
 
@@ -40,6 +40,14 @@ The design is described in [docs/audio-architecture.md](docs/audio-architecture.
 - **Pad Bright**: pad light brightness, 1 to 6.
 - **Lit Pads**: ALL lights every pad; WITH SOUND lights only the pads of the current bank that have a sound.
 - **Selected pad**: on the pages that work on one pad (Sample, Loop, the browser, recording and others), the selected pad is lit in a different colour.
+- **Muted pads** light red (white if Pad Lights is RED), on the Track Mute page and on the pages that show the bank's sounds.
+- **Playing pads** flash for a moment when their sound starts, played by hand or by the sequencer.
+
+### Controls and saving
+
+- **MUTE held**: the Track Mute page is up while MUTE is held, from any page, and letting go returns to the page before. A quick press opens the page to stay, as in the original.
+- **NOTE REPEAT** pressed while a pad is already held makes that pad repeat. In the original the pad had to be pressed after NOTE REPEAT.
+- **Saving** shows a progress bar for saves that write sounds. Sounds are synced to the card every 1 MiB, so the bar follows what is on the card.
 
 ### Settings pages
 
