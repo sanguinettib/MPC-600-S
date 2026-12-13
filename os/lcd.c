@@ -97,28 +97,59 @@ void lcd_dot(struct ui *u, int x, int y, uint32_t color) {
     u->px[(y + 1) * UI_W + x] = u->px[(y + 1) * UI_W + x + 1] = color;
 }
 
+// Tests: with lcd_ink_check set, lcd_ink_hits counts what is drawn onto ink of its own colour:
+// a letter over another letter or a line, a light bar over letters or over another bar.
+int lcd_ink_check, lcd_ink_hits;
+
 void lcd_fill(struct ui *u, int x, int y, int w, int h, uint32_t color) {
+    if (lcd_ink_check && w > 2 && h > 2 && color == lcd_fg) { // a light bar laid over letters or over another bar
+        int hit = 0;
+        for (int r = y < 0 ? 0 : y; r < y + h && r < UI_H && !hit; r++)
+            for (int c = x < 0 ? 0 : x; c < x + w && c < UI_W && !hit; c++) hit = u->px[r * UI_W + c] == color;
+        lcd_ink_hits += hit;
+    }
     for (int r = y < 0 ? 0 : y; r < y + h && r < UI_H; r++)
         for (int c = x < 0 ? 0 : x; c < x + w && c < UI_W; c++) u->px[r * UI_W + c] = color;
 }
 
+// Where a row of letters is, in pixels down. The key row is always at the top. A page that
+// writes on every row sets the rows under it closer and lower on the 2000XL layout (lcd_rows), so
+// row 1 clears its tabs, which reach four pixels into it.
+static int rows_off, rows_pitch = CELL_H;
+
+void lcd_rows(int off, int pitch) {
+    rows_off = off, rows_pitch = pitch;
+}
+
+int lcd_row_y(int row) {
+    return row <= KEY_ROW ? row * CELL_H : rows_off + row * rows_pitch;
+}
+
 void lcd_char(struct ui *u, int col, int row, char c, uint32_t color) {
-    lcd_glyph(u, LCD_X + col * CELL_W, row * CELL_H, c, color);
+    lcd_glyph(u, LCD_X + col * CELL_W, lcd_row_y(row), c, color);
+}
+
+static int inked(const struct ui *u, int x, int y, uint32_t color) {
+    if (lcd_look == LOOK_ASR && color != lcd_fg) return 0; // its backlight has the background's colour in places
+    return x >= 0 && y >= 0 && x < UI_W && y < UI_H && u->px[y * UI_W + x] == color;
 }
 
 void lcd_glyph(struct ui *u, int x0, int y0, char c, uint32_t color) {
     const unsigned char *a = lcd_look == LOOK_ASR ? asr_rows(c) : 0;
+    int hit = 0;
     if (a) { // the module's 8 x 16 cell, its pixels one for one: the glyph's rows 1-14 over the MPC letter's 14
         for (int y = 0; y < 16; y++)
             for (int x = 0; x < 8; x++)
-                if (a[y] >> x & 1) lcd_fill(u, x0 + 1 + x, y0 - 1 + y, 1, 1, color);
+                if (a[y] >> x & 1) hit |= lcd_ink_check && inked(u, x0 + 1 + x, y0 - 1 + y, color), lcd_fill(u, x0 + 1 + x, y0 - 1 + y, 1, 1, color);
+        lcd_ink_hits += hit;
         return;
     }
     const unsigned char *g = glyph_rows(c);
     if (!g) return;
     for (int y = 0; y < 7; y++)
         for (int x = 0; x < 5; x++)
-            if (g[y] & (0x10 >> x)) lcd_dot(u, x0 + x * 2, y0 + y * 2, color);
+            if (g[y] & (0x10 >> x)) hit |= lcd_ink_check && inked(u, x0 + x * 2, y0 + y * 2, color), lcd_dot(u, x0 + x * 2, y0 + y * 2, color);
+    lcd_ink_hits += hit;
 }
 
 void lcd_small_text(struct ui *u, int x0, int y0, const char *s, uint32_t color) {
@@ -175,7 +206,7 @@ void lcd_inverse(struct ui *u, int col, int row, const char *s) {
         return;
     }
     if (col + n > LCD_COLS) n = LCD_COLS - col;
-    lcd_fill(u, LCD_X + col * CELL_W - 1, row * CELL_H - 1, n * CELL_W, CELL_H, LCD_FG);
+    lcd_fill(u, LCD_X + col * CELL_W - 1, lcd_row_y(row) - 1, n * CELL_W, row <= KEY_ROW ? CELL_H : rows_pitch, LCD_FG); // no lower than its row
     for (int i = 0; i < n; i++) lcd_char(u, col + i, row, s[i], LCD_BG);
 }
 
@@ -189,7 +220,7 @@ void lcd_text_y(struct ui *u, int col, int y, const char *s) {
 }
 
 void lcd_rule(struct ui *u, int row, const char *title) {
-    lcd_rule_y(u, row * CELL_H, title);
+    lcd_rule_y(u, lcd_row_y(row), title);
 }
 
 void lcd_rule_y(struct ui *u, int y, const char *title) {
@@ -203,7 +234,7 @@ void lcd_rule_y(struct ui *u, int y, const char *title) {
         for (int c = 0; c < LCD_COLS; c++) lcd_glyph(u, LCD_X + c * CELL_W, y, '=', LCD_FG);
     if (!n) return;
     int col = (LCD_COLS - n - 2 * pad) / 2;
-    lcd_fill(u, LCD_X + col * CELL_W, y, (n + 2 * pad) * CELL_W, CELL_H, LCD_BG);
+    lcd_fill(u, LCD_X + col * CELL_W, y, (n + 2 * pad) * CELL_W, CELL_H - 1, LCD_BG); // the letters' 14 rows and one over
     lcd_text_y(u, col + pad, y, cut);
 }
 

@@ -78,6 +78,18 @@ static void audio_poll(void) {
         }
         timing_logged = tn.tv_sec, skips_logged = sk;
     }
+    // Once a minute while audio comes in on USB: how its stream is doing.
+    static time_t usb_logged;
+    if (tn.tv_sec - usb_logged >= 60) {
+        struct usb_in_stats st;
+        usb_logged = tn.tv_sec;
+        if (alsa_out_usb_in_stats(&st)) {
+            char line[200];
+            snprintf(line, sizeof line, "t=%lds USB in: starved %u, overrun %u, device xruns %u, rate %+d ppm, fill %d to %d",
+                     (long)tn.tv_sec, st.starved, st.overrun, st.xruns, st.ppm, st.fill_lo, st.fill_hi);
+            log_line(line);
+        }
+    }
     static unsigned xr, gt, pb, rj, lt, ui, uo;
     static int spk = -2;
     static time_t logged;

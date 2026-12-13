@@ -1285,6 +1285,7 @@ static void seq_fresh(void) {
     os.page = os.group_page[0] = PAGE_TRIM; // these tests start from Trim (the default is Vol)
     os.screen = OS_MAIN;
     os.seq.count_in = 0; // on by default; these tests start recording at once
+    os.mixer_pads = 0;   // the mixer's tracks (it opens on its pads: test_mixer_pads)
 }
 
 static void load_pad(int slot) {
@@ -3306,7 +3307,12 @@ static void test_mixer(const char *shot_dir) {
     in = blank();
     in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT; // and again: the mixer
     frame(&in);
-    CHECK(os.screen == OS_MIXER);
+    CHECK(os.screen == OS_MIXER && os.mixer_padview); // round to its pads (test_mixer_pads)
+    in = blank(), in.pad_release[8] = 1, frame(&in);
+    in = blank();
+    in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT; // and its tracks, on the active one
+    frame(&in);
+    CHECK(os.screen == OS_MIXER && !os.mixer_padview && os.mixer_track == os.seq.track);
     in = blank(), in.pad_release[8] = 1, frame(&in);
     os.mixer_track = 0;
 
@@ -5611,6 +5617,168 @@ static float out_peak(int blocks) {
         for (int i = 0; i < 256; i++) p = fabsf(block[i]) > p ? fabsf(block[i]) : p;
     }
     return p;
+}
+
+// The mixer's pad view (where it opens): the bank's pads as strips. A hit picks the pad and plays
+// it; the slider is its Volume, the wheel its pan, K1-K3 its own sends to buses A-C, B1 and B2 its
+// Pad Mute and Pad Solo. Shift + Pad 9 again: the tracks, USB Indiv Out, the pads.
+static float bus_peak(int bus, int blocks) {
+    float p = 0;
+    for (int b = 0; b < blocks; b++) {
+        render(128);
+        for (int i = 0; i < 256; i++) p = fabsf(e.fxbus[bus][i]) > p ? fabsf(e.fxbus[bus][i]) : p;
+    }
+    return p;
+}
+
+static void test_mixer_pads(const char *shot_dir) {
+    seq_fresh();
+    os.seq.metronome = METRO_OFF;
+    os.mixer_pads = 1; // as os_init leaves it (seq_fresh has the tracks)
+    rack_routing(&os, ROUTE_RACK); // FX Routing SIMPLE: K1-K3 are the pad's sends
+    load_pad(0);
+    load_pad(3);
+    struct input in = blank();
+    in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
+    frame(&in);
+    CHECK(os.screen == OS_MIXER && os.mixer_padview && os.bank == 0);
+    in = blank(), in.pad_release[8] = 1, frame(&in);
+    in = blank();
+    in.pad_hit[3] = 100, in.pad_down[3] = 1; // pad A04: picked, and heard
+    frame(&in);
+    render(16);
+    CHECK(os.selected == 3 && voices() == 1 && os.mixer_track == 0);
+    const struct voice *v = voice_on(3);
+    in = blank();
+    in.fader_moved = 1, in.fader = 64; // far from 100: nothing until the slider reaches it
+    frame(&in);
+    CHECK(os.pads[3].p.volume == 100);
+    in.fader = 127;
+    frame(&in);
+    in.fader = 64;
+    frame(&in);
+    render(16);
+    CHECK(os.pads[3].p.volume == 50 && os.pads[0].p.volume == 100);
+    CHECK(v && v->p.volume == 50); // the note it is playing follows
+    in = blank();
+    in.encoder = -10;
+    frame(&in);
+    CHECK(os.pads[3].p.pan == -10 && os.pads[0].p.pan == 0);
+    for (int i = 0; i < 30; i++) { struct input idle = blank(); frame(&idle); } // the slider at rest again
+    in = blank();
+    in.knob_moved[0] = 1, in.knob[0] = 0; // K1 from the bottom (send 0) to the middle: send A at 50
+    frame(&in);
+    in.knob[0] = 64;
+    frame(&in);
+    CHECK(os.pads[3].p.send[0] == 50 && os.pads[3].p.send[1] == 0 && os.seq.sequence[0].track[0].send[0] == 0);
+    for (int i = 0; i < 30; i++) { struct input idle = blank(); frame(&idle); }
+    if (shot_dir) write_shot(shot_dir, "mixer_pads");
+    // Its send reaches bus A; a pad with none sends nothing there.
+    engine_kill_all(&e);
+    render(64);
+    in = blank(), in.pad_release[3] = 1, frame(&in);
+    in = blank();
+    in.pad_hit[0] = 100, in.pad_down[0] = 1;
+    frame(&in);
+    CHECK(os.selected == 0 && bus_peak(0, 4) == 0 && out_peak(1) > 0.01f);
+    engine_kill_all(&e);
+    render(64);
+    in = blank(), in.pad_release[0] = 1, frame(&in);
+    in = blank();
+    in.pad_hit[3] = 100, in.pad_down[3] = 1;
+    frame(&in);
+    CHECK(os.selected == 3 && bus_peak(0, 4) > 0.01f && bus_peak(1, 1) == 0);
+    in = blank(), in.pad_release[3] = 1, frame(&in);
+    { // On a track with inserts the pad's send still reaches the bus (taken before the inserts).
+        int tr[ENGINE_INSERTS] = {1};
+        engine_kill_all(&e);
+        engine_set_inserts(&e, tr);
+        render(64);
+        engine_note_on_layers(&e, 3, 100, 0, os.pads[3].s, 0, &os.pads[3].p, 1, 100, 0);
+        CHECK(e.insert_hook && bus_peak(0, 4) > 0.01f && e.ins_track[0] == 1);
+        engine_kill_all(&e);
+        memset(tr, 0, sizeof tr);
+        engine_set_inserts(&e, tr);
+        render(64);
+    }
+    tap(IN_B1); // <Mute>, <Solo>: the pad's, as on Track Mute
+    CHECK(os.seq.pad_mute[0][3] == 1 && os.seq.pad_mute[0][0] == 0 && !os.seq.sequence[0].track[0].mute);
+    tap(IN_B1);
+    tap(IN_B2);
+    CHECK(os.seq.pad_mute[0][3] == 0 && os.seq.pad_solo[0][3] == 1);
+    tap(IN_B2);
+    tap(IN_PLUS); // + : the next pad; PAD BANK: the same place in bank B, and on to H
+    CHECK(os.selected == 4);
+    tap(IN_PAD_BANK);
+    CHECK(os.bank == 1 && os.selected == 20);
+    for (int i = 0; i < 6; i++) tap(IN_PAD_BANK);
+    CHECK(os.bank == 7 && os.selected == 116);
+    tap(IN_PAD_BANK);
+    CHECK(os.bank == 0 && os.selected == 4);
+    // Shift + B1: every pad's sends to 0, once confirmed.
+    shift_tap(IN_B1);
+    CHECK(os.mixer_ask && os.pads[3].p.send[0] == 50);
+    tap(IN_B1); // <No>: the question goes, and the same press is not <Mute>
+    CHECK(!os.mixer_ask && os.pads[3].p.send[0] == 50 && os.seq.pad_mute[0][os.selected] == 0);
+    shift_tap(IN_B1);
+    tap(IN_B3);
+    CHECK(!os.mixer_ask && os.pads[3].p.send[0] == 0);
+    // Shift + Pad 9 again: the tracks (the active one), USB Indiv Out, and the pads.
+    os.seq.track = 2;
+    in = blank();
+    in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
+    frame(&in);
+    CHECK(os.screen == OS_MIXER && !os.mixer_padview && os.mixer_track == 2 && os.bank == 0);
+    in = blank(), in.pad_release[8] = 1, frame(&in);
+    in = blank();
+    in.pad_hit[5] = 100, in.pad_down[5] = 1; // there a pad picks a track, silently
+    engine_kill_all(&e);
+    render(64);
+    frame(&in);
+    render(16);
+    CHECK(os.mixer_track == 5 && voices() == 0 && os.selected == 4);
+    in = blank(), in.pad_release[5] = 1, frame(&in);
+    in = blank();
+    in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
+    frame(&in);
+    CHECK(os.screen == OS_OUTS);
+    in = blank(), in.pad_release[8] = 1, frame(&in);
+    in = blank();
+    in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
+    frame(&in);
+    CHECK(os.screen == OS_MIXER && os.mixer_padview && os.mixer_pads == 1);
+    in = blank(), in.pad_release[8] = 1, frame(&in);
+    { // The track mixer takes PAD BANK for its tracks; the pads' bank is back on leaving it.
+        os.screen = OS_MAIN, os.bank = 2, os.mixer_pads = 0, os.seq.track = 0;
+        in = blank();
+        in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
+        frame(&in);
+        CHECK(os.screen == OS_MIXER && !os.mixer_padview && os.bank == 0 && os.mixer_track == 0);
+        in = blank(), in.pad_release[8] = 1, frame(&in);
+        tap(IN_PAD_BANK);
+        CHECK(os.bank == 1 && os.mixer_track == 16);
+        os.screen = OS_MAIN;
+        in = blank(), frame(&in);
+        CHECK(os.bank == 2);
+        os.bank = 0, os.mixer_pads = 1;
+        in = blank();
+        in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
+        frame(&in);
+        CHECK(os.screen == OS_MIXER && os.mixer_padview);
+        in = blank(), in.pad_release[8] = 1, frame(&in);
+    }
+    // An S600 program is one instrument across the pads: the tracks show instead.
+    os_program_set_s600(&os, 0, PROG_S600);
+    in = blank();
+    frame(&in);
+    CHECK(os.screen == OS_MIXER && !os.mixer_padview && os.mixer_pads == 1);
+    os_program_set_s600(&os, 0, PROG_MPC);
+    frame(&in);
+    CHECK(os.mixer_padview);
+    // A new machine opens the mixer on its pads.
+    engine_init(&e);
+    os_init(&os, &e);
+    CHECK(os.mixer_pads == 1);
 }
 
 // The mixer's EQ: K1-K3 set a track's low, mid and high, and its notes go through it. B3 opens
@@ -8129,7 +8297,143 @@ static void test_pad_flash(void) {
     os_frame(&u4, &idle, &os);
     CHECK(!os.pads_flash);
     os.bank = 0;
-    for (int i = 0; i < 4; i++) render(1024);
+    os_frame(&u4, &idle, &os);
+    // Two tracks on one program: the pads flash for the active track's notes, not the other's.
+    os.seq.track = 1;
+    struct ui u5 = {.px = px, .now_ms = 1600, .track_led = -1};
+    os_frame(&u5, &idle, &os);
+    engine_play_pad_mix(&e, 1, 100, 0, 0, 1, 100, 0); // track 1 plays it
+    struct ui u6 = {.px = px, .now_ms = 1610, .track_led = -1};
+    os_frame(&u6, &idle, &os);
+    CHECK(!os.pads_flash);
+    engine_play_pad_mix(&e, 1, 100, 0, 0, 2, 100, 0); // track 2, the one shown
+    struct ui u7 = {.px = px, .now_ms = 1620, .track_led = -1};
+    os_frame(&u7, &idle, &os);
+    CHECK(os.pads_flash == 2);
+    os.seq.track = 0;
+    for (int i = 0; i < 6; i++) render(1024);
+}
+
+// The effects pages: every effect, every page of its controls with the values at both ends and
+// the cursor on every field. Nothing may be drawn over anything else.
+static int ink_frame(int shift) {
+    struct input in = blank();
+    if (shift) in.shift = 1, in.held = 1u << IN_SHIFT;
+    struct ui u = {.px = px, .now_ms = 1000, .track_led = -1};
+    os.toast_until = 0;
+    lcd_ink_check = 1, lcd_ink_hits = 0;
+    os_frame(&u, &in, &os); // no audio: the effects are set without the engine being told
+    lcd_ink_check = 0;
+    return lcd_ink_hits;
+}
+
+static int ink_bad;
+static void ink_report(const char *page, int type, int which, int a, int b, int c, const char *shot_dir) {
+    static char last[64];
+    static int told;
+    char key[64];
+    snprintf(key, sizeof key, "%s %d", page, type);
+    ink_bad++;
+    if (told >= 16 || strcmp(key, last) == 0) return; // each page and effect once
+    told++;
+    snprintf(last, sizeof last, "%s", key);
+    printf("  overdrawn: %s, %s (values %d, page %d, field %d, variant %d)\n", page, fx_name(type), which, a, b, c);
+    if (shot_dir) {
+        char name[48];
+        snprintf(name, sizeof name, "overdrawn_%d", told);
+        write_shot(shot_dir, name);
+    }
+}
+
+static int ink_value(int type, int k, int which) {
+    return which == 0 ? fx_param_default(type, k) : which == 1 ? fx_param_lo(type, k) : fx_param_hi(type, k);
+}
+
+static void test_fx_layout(const char *shot_dir) {
+    int routing = os.fx_routing, src = os.input_src, thru = os.input_thru, gain = os.inst_gain, bright = os.inst_bright;
+    float eload = atomic_load(&e.load);
+    ink_bad = 0;
+    os.screen = OS_INFX, os.infx_mode = FXM_INPUT;
+    // The Effects page (FX Routing SIMPLE): its three views.
+    os.fx_routing = ROUTE_RACK;
+    for (int view = 0; view < EV_COUNT; view++)
+        for (int type = FX_OFF + 1; type < FX_COUNT; type++) {
+            if (!fx_known(type)) continue;
+            int np = fx_param_count(type), pages = (np + 2) / 3, rows = view == EV_TRACK ? RACK_BUSES : view == EV_INSERT ? FX_INSERTS : FXE_INPUTS;
+            for (int which = 0; which < 3; which++) {
+                for (int r = 0; r < rows; r++) {
+                    atomic_int *t = view == EV_INPUT ? &os.fx.type[r] : view == EV_TRACK ? &os.rack.type[r][0] : &os.ins.type[r];
+                    atomic_store(t, type);
+                    for (int k = 0; k < np; k++)
+                        atomic_store(view == EV_INPUT ? &os.fx.p[r][k] : view == EV_TRACK ? &os.rack.p[r][0][k] : &os.ins.p[r][k], ink_value(type, k, which));
+                    if (view == EV_INSERT) atomic_store(&os.ins.track[r], which == 2 ? ENGINE_INS_PAD + 15 : which ? SEQ_TRACKS : 1);
+                }
+                os.ins_by_pad = view == EV_INSERT && which == 2;
+                os.input_src = which == 1 ? INPUT_INST : INPUT_LINE, os.inst_gain = 30, os.inst_bright = 100, os.input_thru = which == 2;
+                atomic_store(&e.load, which == 2 ? 1.0f : 0.1f); // HIGH 100%
+                static const int FIELDS[] = {EF_TYPE, EF_ON, EF_IN, EF_GAIN, EF_BRT, EF_MODE, EF_CAT, EF_ROW + 1, EF_TRK + 1, EF_K1, EF_K1 + 1, EF_K1 + 2};
+                for (int page = 0; page < pages; page++)
+                    for (size_t f = 0; f < sizeof FIELDS / sizeof FIELDS[0]; f++)
+                        for (int shift = 0; shift < 2; shift++) {
+                            os.fxe_view = view, os.fxe_row[view] = 1, os.fxe_page = page, os.fxe_field = FIELDS[f], os.fxe_ask = 0;
+                            if (ink_frame(shift)) ink_report(view == EV_TRACK ? "Effects TRACK/SEND" : view == EV_INSERT ? "Effects INSERT" : "Effects INPUT", type, which, page, FIELDS[f], shift, shot_dir);
+                        }
+            }
+            for (int r = 0; r < rows; r++) {
+                atomic_store(view == EV_INPUT ? &os.fx.type[r] : view == EV_TRACK ? &os.rack.type[r][0] : &os.ins.type[r], FX_OFF);
+                if (view == EV_INSERT) atomic_store(&os.ins.track[r], 0);
+            }
+        }
+    os.ins_by_pad = 0;
+    // Input Effects (FX Routing CLASSIC): its three types.
+    os.fx_routing = ROUTE_CLASSIC, os.fxe_simple = 0;
+    for (int mode = 0; mode < FXM_COUNT; mode++)
+        for (int type = FX_OFF + 1; type < FX_COUNT; type++) {
+            if (!fx_known(type)) continue;
+            int np = fx_param_count(type), pages = (np + 2) / 3;
+            for (int which = 0; which < 3; which++) {
+                for (int sl = 0; sl < FX_SLOTS; sl++) {
+                    atomic_store(&os.fx.type[sl], type);
+                    for (int k = 0; k < np; k++) atomic_store(&os.fx.p[sl][k], ink_value(type, k, which));
+                }
+                os.input_src = which == 1 ? INPUT_INST : INPUT_LINE, os.inst_gain = 30, os.inst_bright = 100, os.input_thru = which == 2;
+                os.infx_pad = which == 2 ? OS_PADS - 1 : 0, os.infx_edited = which == 1;
+                for (int page = 0; page < pages; page++)
+                    for (int f = 0; f < 11; f++) // I_TYPE to I_3
+                        for (int shift = 0; shift < 2; shift++) {
+                            os.infx_mode = mode, os.infx_slot = which * 4, os.infx_ppage = page, os.cursor_infx = f;
+                            if (ink_frame(shift)) ink_report(mode == FXM_INPUT ? "Input Effects" : mode == FXM_TRACK ? "Track Effects" : "Pad Effects", type, which, page, f, shift, shot_dir);
+                        }
+            }
+        }
+    for (int sl = 0; sl < FX_SLOTS; sl++) atomic_store(&os.fx.type[sl], FX_OFF);
+    os.infx_mode = FXM_INPUT, os.infx_pad = 0, os.infx_edited = 0, os.infx_slot = 0, os.infx_ppage = 0;
+    // Print Effects.
+    os.screen = OS_PRINT;
+    int ptype = os.print_type, ptail = os.print_tail;
+    for (int type = FX_OFF + 1; type < FX_COUNT; type++) {
+        if (!fx_known(type)) continue;
+        int np = fx_param_count(type), pages = (np + 2) / 3;
+        for (int which = 0; which < 3; which++) {
+            os.print_type = type, os.print_tail = which == 2 ? 100 : 0;
+            for (int k = 0; k < np; k++) os.print_p[k] = ink_value(type, k, which);
+            for (int page = 0; page < pages; page++)
+                for (int f = 0; f < 7; f++) // P_CAT to P_PAD
+                    for (int shift = 0; shift < 2; shift++) {
+                        os.print_page = page, os.cursor_print = f;
+                        if (ink_frame(shift)) ink_report("Print Effects", type, which, page, f, shift, shot_dir);
+                    }
+        }
+    }
+    os.print_type = ptype, os.print_tail = ptail, os.print_page = 0;
+    for (int k = 0; k < FX_PARAMS; k++) os.print_p[k] = fx_param_default(ptype > FX_OFF ? ptype : FX_MPC_HALL, k);
+    CHECK(ink_bad == 0);
+    if (ink_bad) printf("  %d frames with something drawn over something else\n", ink_bad);
+    os.fx_routing = routing, os.input_src = src, os.input_thru = thru, os.inst_gain = gain, os.inst_bright = bright;
+    atomic_store(&e.load, eload);
+    os.screen = OS_MAIN;
+    struct input in = blank();
+    frame(&in);
 }
 
 // NOTE REPEAT pressed with a pad already held: the pad repeats, as if pressed after it.
@@ -13024,6 +13328,7 @@ int main(int argc, char **argv) {
     test_main_slider();
     test_repeat_rate(argc > 1 ? argv[1] : 0);
     test_mixer(argc > 1 ? argv[1] : 0);
+    test_mixer_pads(argc > 1 ? argv[1] : 0);
     test_track_eq(argc > 1 ? argv[1] : 0);
     test_recorder();
     test_hold_playback();
@@ -13099,6 +13404,7 @@ int main(int argc, char **argv) {
     test_mute_hold();
     test_repeat_held_pad();
     test_pad_flash();
+    test_fx_layout(argc > 1 ? argv[1] : 0);
     test_save_progress(argc > 1 ? argv[1] : 0);
     test_shutdown(argc > 1 ? argv[1] : 0);
     if (asr_missed) printf("(%d checks of the ASR-10 effects not counted: they are not in this build)\n", asr_missed);

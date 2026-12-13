@@ -473,7 +473,10 @@ static void note_on(struct engine *e, const struct event *ev, int offset) {
         ev = &multi;
     }
     struct voice *first = start_voice(e, ev, offset, 0);
-    if (first && ev->pad >= 0 && ev->pad < ENGINE_SLOTS) atomic_fetch_add_explicit(&e->started[ev->pad], 1, memory_order_relaxed);
+    int lt = atomic_load_explicit(&e->light_track, memory_order_relaxed);
+    // The pads' lights: a pad played by hand, and the sequencer's notes on the track shown, not another's playing the same program.
+    int shown = !ev->restart || !lt || !ev->track || ev->track == lt;
+    if (first && shown && ev->pad >= 0 && ev->pad < ENGINE_SLOTS) atomic_fetch_add_explicit(&e->started[ev->pad], 1, memory_order_relaxed);
     elog(e, ev->restart ? ELOG_SEQ_ON : ELOG_LIVE_ON, ev->pad, ev->key, first ? (int)(first - e->voice) : -1, offset);
     if (first && ev->p.synth && ev->p.layers == 2 && ev->s2) { // the S600's second layer
         struct event two = *ev;
@@ -488,7 +491,7 @@ static void note_on(struct engine *e, const struct event *ev, int offset) {
     struct event other = {.type = EV_ON, .pad = also, .vel = ev->vel, .s = e->pad[also].s, .p = e->pad[also].p,
                           .track = ev->track, .track_cut = ev->track_cut, .track_pan = ev->track_pan};
     struct voice *v = start_voice(e, &other, offset, 0);
-    if (v) atomic_fetch_add_explicit(&e->started[also], 1, memory_order_relaxed);
+    if (v && shown) atomic_fetch_add_explicit(&e->started[also], 1, memory_order_relaxed);
     // It ends with the note that started it: an S600 sound holds until released, and nothing
     // else would release the other pad's voice.
     if (v) v->also_of = ev->pad + 1, v->also_key = ev->key;
@@ -1286,6 +1289,20 @@ static float trk_gain(const struct engine *e, int t) {
     return v * v;
 }
 
+// What a voice sends to each bus: its track's sends (`track_on`), and its pad's own to buses A-C
+// (`pad_on`) on top, no more than all of it. Whether it sends anything.
+static int voice_sends(const struct engine *e, const struct voice *v, int track_on, int pad_on, float s[ENGINE_SENDS]) {
+    int any = 0;
+    const float *t = track_on && v->track > 0 && v->track < ENGINE_TRACKS ? e->send[v->track] : 0;
+    for (int k = 0; k < ENGINE_SENDS; k++) {
+        float g = t ? t[k] : 0;
+        if (pad_on && k < 3 && v->p.send[k] > 0) g += (float)v->p.send[k] / 100.0f;
+        s[k] = g > 1 ? 1 : g;
+        any |= s[k] > 0;
+    }
+    return any;
+}
+
 void engine_render(struct engine *e, float *out, int frames) {
     if (frames > ENGINE_MAX_BLOCK) { // longer than a bus holds: in pieces
         for (int done = 0; done < frames; done += ENGINE_MAX_BLOCK)
@@ -1307,6 +1324,7 @@ void engine_render(struct engine *e, float *out, int frames) {
     int mod = atomic_load_explicit(&e->mod, memory_order_relaxed);
     int active = 0;
     int sends_on = atomic_load_explicit(&e->sends_on, memory_order_relaxed) && e->fx_hook;
+    int pad_sends = sends_on && atomic_load_explicit(&e->pad_sends, memory_order_relaxed);
     int fx_pad = e->fx_hook ? atomic_load_explicit(&e->fx_pad, memory_order_relaxed) : -1;
     if (sends_on || fx_pad >= 0)
         for (int b = 0; b <= ENGINE_SENDS; b++) memset(e->fxbus[b], 0, (size_t)frames * 2 * sizeof(float));
@@ -1378,6 +1396,11 @@ void engine_render(struct engine *e, float *out, int frames) {
                 for (int n = 0; n < frames; n++) side[n * 2] = one[n * 2] * gl, side[n * 2 + 1] = one[n * 2 + 1] * gr;
                 to_outs(e, out_a, side, frames, g_out);
                 for (int n = 0; n < frames * 2; n++) e->ins_buf[ins][n] += one[n] * g_mix; // fader, pan and sends after
+                float ps[ENGINE_SENDS]; // the pad's own sends: from before the inserts, at the track's fader and pan
+                if (voice_sends(e, v, 0, pad_sends && keep, ps))
+                    for (int k = 0; k < ENGINE_SENDS; k++)
+                        if (ps[k] > 0)
+                            for (int n = 0; n < frames * 2; n++) e->fxbus[k][n] += side[n] * g_mix * ps[k];
                 if (v->stage != V_FREE) {
                     active++;
                     nlit = slot_mark(lit, nlit, v->pad);
@@ -1388,8 +1411,9 @@ void engine_render(struct engine *e, float *out, int frames) {
             if (by_pad || keep) { // a pad is in the mix at its stereo Volume; a track, kept or not
                 for (int n = 0; n < frames * 2; n++) one[n] *= g_mix;
                 for (int n = 0; n < frames * 2; n++) to[n] += one[n];
-                const float *send = sends_on && v->track > 0 && v->track < ENGINE_TRACKS ? e->send[v->track] : 0;
-                for (int k = 0; send && k < ENGINE_SENDS; k++)
+                float send[ENGINE_SENDS];
+                int sending = voice_sends(e, v, sends_on, pad_sends, send);
+                for (int k = 0; sending && k < ENGINE_SENDS; k++)
                     if (send[k] > 0)
                         for (int n = 0; n < frames * 2; n++) e->fxbus[k][n] += one[n] * send[k];
             }
@@ -1403,8 +1427,9 @@ void engine_render(struct engine *e, float *out, int frames) {
             float one[ENGINE_MAX_BLOCK * 2];
             memset(one, 0, (size_t)frames * 2 * sizeof(float));
             render_voice(e, v, one, frames, bend, mod);
-            const float *send = sends_on && v->track > 0 && v->track < ENGINE_TRACKS ? e->send[v->track] : 0;
-            for (int k = 0; send && k < ENGINE_SENDS; k++)
+            float send[ENGINE_SENDS];
+            int sending = voice_sends(e, v, sends_on, pad_sends, send);
+            for (int k = 0; sending && k < ENGINE_SENDS; k++)
                 if (send[k] > 0)
                     for (int n = 0; n < frames * 2; n++) e->fxbus[k][n] += one[n] * send[k];
             for (int n = 0; n < frames * 2; n++) e->ins_buf[ins][n] += one[n];
@@ -1416,8 +1441,27 @@ void engine_render(struct engine *e, float *out, int frames) {
         }
         if (ins >= 0 && !(fx_pad >= 0 && (v->pad == fx_pad || v->pad == fx_pad + ENGINE_S600))) {
             int cut = v->track_cut, pan = v->track_pan;
+            float ps[ENGINE_SENDS];
+            int ta = by_track && v->track > 0 && v->track < ENGINE_TRACKS ? atomic_load_explicit(&e->trk_out[v->track], memory_order_relaxed) : 0;
             v->track_cut = 0, v->track_pan = 0;
-            render_voice(e, v, e->ins_buf[ins], frames, bend, mod);
+            if (voice_sends(e, v, 0, pad_sends && (!ta || keep), ps)) {
+                // The pad's own sends: from before the inserts, at the track's fader and pan (as the bus has them after).
+                float one[ENGINE_MAX_BLOCK * 2];
+                memset(one, 0, (size_t)frames * 2 * sizeof(float));
+                render_voice(e, v, one, frames, bend, mod);
+                for (int n = 0; n < frames * 2; n++) e->ins_buf[ins][n] += one[n];
+                float tm = (100.0f - (float)e->trk_cut[v->track]) / 100.0f, g = tm * tm;
+                float theta = ((float)e->trk_pan[v->track] + 50.0f) / 100.0f * (PI / 2.0f);
+                float gl = g * (float)cos(theta) * SQRT2, gr = g * (float)sin(theta) * SQRT2;
+                if (gl > g) gl = g;
+                if (gr > g) gr = g;
+                for (int k = 0; k < ENGINE_SENDS; k++)
+                    if (ps[k] > 0)
+                        for (int n = 0; n < frames; n++)
+                            e->fxbus[k][n * 2] += one[n * 2] * gl * ps[k], e->fxbus[k][n * 2 + 1] += one[n * 2 + 1] * gr * ps[k];
+            } else {
+                render_voice(e, v, e->ins_buf[ins], frames, bend, mod);
+            }
             v->track_cut = cut, v->track_pan = pan;
             if (v->stage != V_FREE) {
                 active++;
@@ -1427,9 +1471,8 @@ void engine_render(struct engine *e, float *out, int frames) {
         }
         int on_pad = fx_pad >= 0 && (v->pad == fx_pad || v->pad == fx_pad + ENGINE_S600);
         // A track going to an output, out of the mix: its sends go with it (none left behind)
-        const float *send = sends_on && v->track > 0 && v->track < ENGINE_TRACKS && !(trk_a && !keep) ? e->send[v->track] : 0;
-        int sending = 0;
-        for (int k = 0; send && k < ENGINE_SENDS; k++) sending |= send[k] > 0;
+        float send[ENGINE_SENDS];
+        int sending = voice_sends(e, v, sends_on && !(trk_a && !keep), pad_sends && !(trk_a && !keep), send);
         if (!on_pad && !sending) {
             render_voice(e, v, to, frames, bend, mod);
         } else { // rendered alone, then to the pad bus, or to its place and its sends

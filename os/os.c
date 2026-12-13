@@ -415,6 +415,7 @@ void os_init(struct os *s, struct engine *e) {
     for (int i = 0; i < 3; i++) s->knob_last[i] = -1;
     for (int i = 0; i < 16; i++) s->sounding[i] = s->rec_note[i] = s->live_midi[i] = -1;
     for (int i = 0; i < 128; i++) s->midi_rec[i] = -1;
+    s->mixer_pads = 1, s->mixer_pad_seen = -1, s->pad_bank_back = -1; // the mixer opens on the pads
     s->levels_root = 7; // pad A08 plays the sound at its own pitch: seven pads below, eight above
     s->start_rate = 29760, s->start_bits = 12, s->start_aa = 1, s->start_norm = 1, s->start_thru = 1, s->start_mode = REC_STEREO;
     record_defaults(s);
@@ -770,6 +771,10 @@ static void select_pad(struct os *s, int slot) {
         if (s->temp) clear_temp(s); // another sample: temp cannot go into it
     }
     s->selected = slot;
+}
+
+void os_select_pad(struct os *s, int slot) {
+    select_pad(s, slot);
 }
 
 static void normalize_sample(struct os *s, const struct ui *u) {
@@ -1398,7 +1403,9 @@ static void pad_down(struct os *s, struct ui *u, const struct input *in, int i) 
         s->erase_pad_note[i] = note, s->erase_pad_tune[i] = et, s->erase_pad_vel[i] = ev;
         return;
     }
-    if (s->screen == OS_MIXER || s->screen == OS_SENDS || s->screen == OS_INSERT) { // on the mixer a pad only picks its track's channel
+    if (s->screen == OS_MIXER && s->mixer_padview) { // the mixer's pads: a hit picks the pad and plays it, below
+        if (os_ctl_busy(s)) return; // a knob or the slider being worked: the panel shaking, not a press
+    } else if (s->screen == OS_MIXER || s->screen == OS_SENDS || s->screen == OS_INSERT) { // on the mixer's tracks a pad only picks its track's channel
         // ...unless a knob or the slider is being worked: then it is the panel shaking, not a press
         if (!os_ctl_busy(s)) seq_mixer_pad(s, slot);
         return;
@@ -2467,7 +2474,7 @@ static int meter_mask(float peak) {
 // The pads' bank is a bank of tracks (the mixer and its Sends and Inserts pages, the outputs by
 // track, Track Mute by track or sequence), not of sounds: 99 tracks, so banks A to G.
 static int bank_of_tracks(const struct os *s) {
-    return s->screen == OS_MIXER || s->screen == OS_SENDS || s->screen == OS_INSERT || (s->screen == OS_OUTS && s->outs_by_track) ||
+    return (s->screen == OS_MIXER && !s->mixer_padview) || s->screen == OS_SENDS || s->screen == OS_INSERT || (s->screen == OS_OUTS && s->outs_by_track) ||
            (s->screen == OS_MUTE && s->mute_type != MUTE_PAD && s->mute_type != MUTE_PAD_SOLO);
 }
 
@@ -2488,7 +2495,7 @@ static unsigned pads_with_sound(struct os *s, int *each_a_sound) {
     // The selected pad shows only on the pages that work on it: its settings, its loop, its zones
     // and warp, loading or recording a sound onto it, printing its effects.
     int on_pad = s->screen == OS_SAMPLE || s->screen == OS_LOOP || s->screen == OS_ZONES || s->screen == OS_WARP || s->screen == OS_BROWSER ||
-                 s->screen == OS_RECORD || s->screen == OS_PRINT;
+                 s->screen == OS_RECORD || s->screen == OS_PRINT || (s->screen == OS_MIXER && s->mixer_padview);
     s->pads_sel = on_pad && sounds && s->selected >= 0 && s->selected / 16 == s->bank ? s->selected % 16 : -1;
     *each_a_sound = sounds;
     if (s->lit_pads != LIT_PADS_SOUND || !sounds) return 0xffff;
@@ -2539,6 +2546,9 @@ static void update_lights(struct ui *u, struct os *s) {
             if (s->seq.pad_mute[s->program][s->bank * 16 + i]) s->pad_mark[i] = PAD_MARK_MUTED;
     }
     // A pad whose sound has started since the last frame flashes, on the pages where a pad is its sound.
+    // Only for the active track's notes: several tracks may play one program, and on another
+    // track the pads would flash to the first one's notes.
+    atomic_store_explicit(&s->engine->light_track, s->seq.track + 1, memory_order_relaxed);
     int pad_mutes = (s->screen == OS_MUTE || s->mute_peek) && (s->mute_type == MUTE_PAD || s->mute_type == MUTE_PAD_SOLO);
     int base = sounds || pad_mutes ? s->program * ENGINE_PROGRAM_PADS + s->bank * 16 : -1;
     int64_t now = now_ms(u);
@@ -2991,7 +3001,7 @@ static void shutdown_frame(struct ui *u, struct os *s, const struct input *in) {
         return;
     }
     lcd_text(u, 0, KEY_ROW, "<No>");
-    lcd_text(u, 18, KEY_ROW, "<Yes>");
+    lcd_text(u, 21, KEY_ROW, "<Yes>");
     lcd_rule(u, TITLE_ROW, "Power Off");
     lcd_center(u, 7, "Do you want to power off?");
     if (s->return_screen == OS_USBMODE) { // the card is on the computer
@@ -3413,6 +3423,14 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
     { // the Effects page (SIMPLE) and Print Effects, and their help: the ASR-10's look
         int scr = s->screen == OS_HELP ? s->help_return : s->screen;
         lcd_set_look(fx_has_asr() && !s->asr_look_off && ((scr == OS_INFX && s->fx_routing == ROUTE_RACK) || scr == OS_PRINT) ? LOOK_ASR : LOOK_MPC);
+    }
+    // Out of the track mixer and its pages: the pads' bank as it was before the tracks took it.
+    if (s->pad_bank_back >= 0 && !bank_of_tracks(s) && s->screen != OS_EQ && s->screen != OS_RACK && s->screen != OS_OUTS &&
+        s->screen != OS_HELP && s->screen != OS_SHUTDOWN && !(s->screen == OS_MIXER && s->mixer_padview))
+        s->bank = s->pad_bank_back < OS_BANKS ? s->pad_bank_back : 0, s->pad_bank_back = -1;
+    { // The effects pages write on every row: on the 2000XL layout their rows sit closer, under its tabs.
+        int full = lcd_layout == LAYOUT_2000XL && (s->screen == OS_INFX || s->screen == OS_PRINT);
+        lcd_rows(full ? 8 : 0, full ? CELL_H - 1 : CELL_H);
     }
     ui_clear(u, LCD_BG);
     lcd_backlight(u);

@@ -276,15 +276,15 @@ void print_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     lcd_rule(u, TITLE_ROW, "Print Effects");
     lcd_text(u, 0, 3, "Category:");
-    field_y(u, 9, 3 * CELL_H, ecat_name(s->print_cat), s->cursor_print == P_CAT);
+    field_y(u, 9, lcd_row_y(3), ecat_name(s->print_cat), s->cursor_print == P_CAT);
     lcd_text(u, 0, 4, "Effect:");
     snprintf(v, sizeof v, "%.17s", fx_name(t));
-    field_y(u, 7, 4 * CELL_H, v, s->cursor_print == P_FX);
+    field_y(u, 7, lcd_row_y(4), v, s->cursor_print == P_FX);
     if (pages > 1) snprintf(v, sizeof v, "Controls %d/%d", s->print_page + 1, pages);
     else snprintf(v, sizeof v, "Controls");
     lcd_rule(u, 5, v);
     for (int k = 0; k < nk; k++) { // K1 to K3, top to bottom
-        int i = base + k, var = fx_is_asr(t) && i == 0, y = (6 + k) * CELL_H;
+        int i = base + k, var = fx_is_asr(t) && i == 0, y = lcd_row_y(6 + k);
         snprintf(v, sizeof v, "%s=", fx_param_name(t, i));
         for (char *c = v; *c; c++) *c = (char)toupper((unsigned char)*c);
         text_y(u, 0, y, v);
@@ -306,12 +306,12 @@ void print_frame(struct os *s, struct ui *u, const struct input *in) {
         double ts = fx_tail_seconds(&f);
         snprintf(v, sizeof v, "AUTO (%.1fS)", ts);
     }
-    field_y(u, 5, 10 * CELL_H, v, s->cursor_print == P_TAIL);
+    field_y(u, 5, lcd_row_y(10), v, s->cursor_print == P_TAIL);
     lcd_text(u, 0, 11, "Pad:");
     const struct os_pad *p = &s->pads[s->selected];
     snprintf(v, sizeof v, "%c%02d %.15s", 'A' + s->selected / 16, s->selected % 16 + 1, p->s ? p->name : "(EMPTY)");
     for (char *c = v; *c; c++) *c = (char)toupper((unsigned char)*c);
-    field_y(u, 4, 11 * CELL_H, v, s->cursor_print == P_PAD);
+    field_y(u, 4, lcd_row_y(11), v, s->cursor_print == P_PAD);
     lcd_rule(u, BOTTOM_ROW, 0);
 }
 
@@ -661,6 +661,7 @@ void infx_follow_input(struct os *s) {
     atomic_store(&s->rack.on, s->fx_routing == ROUTE_RACK);
     if (s->engine) {
         atomic_store_explicit(&s->engine->sends_on, s->fx_routing == ROUTE_RACK || (on && s->infx_mode == FXM_TRACK), memory_order_relaxed);
+        atomic_store_explicit(&s->engine->pad_sends, s->fx_routing == ROUTE_RACK, memory_order_relaxed); // the pads' own, to buses A-C
         atomic_store_explicit(&s->engine->fx_pad, s->infx_mode == FXM_PAD ? os_pad_slot(s, s->infx_pad) : -1,
                               memory_order_relaxed);
     }
@@ -948,7 +949,7 @@ void infx_frame(struct os *s, struct ui *u, const struct input *in) {
         snprintf(v, sizeof v, "+%ddB", s->inst_gain);
         draw_field(u, 13, 4, v, s->cursor_infx == I_GAIN);
         snprintf(v, sizeof v, "Brt%d", s->inst_bright);
-        draw_field(u, 20, 4, v, s->cursor_infx == I_BRIGHT);
+        draw_field(u, 19, 4, v, s->cursor_infx == I_BRIGHT); // "Brt100" ends at the last column
     } else if (s->infx_mode != FXM_TRACK) {
         lcd_text(u, 19, 4, v);
     }
@@ -959,7 +960,7 @@ void infx_frame(struct os *s, struct ui *u, const struct input *in) {
     draw_field(u, 7, 6, v, s->cursor_infx == I_PRESET);
     for (int i = 0; i < FX_SLOTS; i++) { // three columns of three; an empty place is just its number
         int t = atomic_load(&c->type[i]), col = i / 3 * 9, row = 7 + i % 3;
-        if (t) snprintf(v, sizeof v, "%d %s", i + 1, fx_short(t));
+        if (t) snprintf(v, sizeof v, "%d %.6s", i + 1, fx_short(t)); // a column is nine letters: an ASR-10 name is cut
         else snprintf(v, sizeof v, "%d", i + 1);
         if (i == sl) lcd_inverse(u, col, row, v);
         else lcd_text(u, col, row, v);
@@ -969,11 +970,15 @@ void infx_frame(struct os *s, struct ui *u, const struct input *in) {
     draw_field(u, 9, 10, fx_name(type), s->cursor_infx == I_FX);
     for (int i = 0; i < shown; i++) {
         if (type == FX_WAH && i == 0) snprintf(v, sizeof v, "K1/Slider Pedal:");
-        else snprintf(v, sizeof v, "K%d %.11s:", i + 1, fx_param_name(type, base + i));
+        else snprintf(v, sizeof v, "K%d %.16s:", i + 1, fx_param_name(type, base + i)); // four letters left for the value
         lcd_text(u, 0, 11 + i, v);
+        // The value at column 15; after a long ASR-10 name, right behind it (and cut to the row).
+        int var = fx_is_asr(type) && base + i == 0; // a VAR's value is its number and name: straight after "VAR:"
+        int col = var || (int)strlen(v) > 15 ? (int)strlen(v) : 15, room = LCD_COLS - col - 2;
         fx_param_text(type, base + i, p[i], tempo(s), v, sizeof v);
-        if (strlen(v) > 9) v[9] = 0;
-        draw_field(u, type == FX_WAH && i == 0 ? 16 : 15, 11 + i, v, s->cursor_infx == I_1 + i);
+        if (room < 0) room = 0;
+        if ((int)strlen(v) > room) v[room] = 0;
+        draw_field(u, col, 11 + i, v, s->cursor_infx == I_1 + i);
     }
     if (type == FX_OFF && s->cursor_infx > I_FX) s->cursor_infx = I_FX;
     if (!s->input_thru && s->infx_mode == FXM_INPUT) lcd_text(u, 0, BOTTOM_ROW, "Input Thru OFF: not heard");
@@ -1684,6 +1689,7 @@ static void effects_frame(struct os *s, struct ui *u, const struct input *in) {
     if (!in->shift && input_down(in, IN_B1) && atomic_load(row_type(s, view, r)) > FX_OFF) s->fxe_ask = FXE_ASK_CLEAR; // <CLEAR>, once asked
     else if (!in->shift && input_down(in, IN_B1) && view == EV_INSERT && atomic_load(&s->ins.track[r])) s->fxe_ask = FXE_ASK_CLEAR;
     if (!in->shift && input_down(in, IN_B3) && view == EV_TRACK) { // <MIXER>: K1-K3 on the buses
+        s->mixer_pads = 0; // the track mixer: the buses' sends by track
         seq_mixer_open(s);
         s->mixer_eq = 0;
         ui_wake(u, 1);
@@ -1842,28 +1848,28 @@ static void effects_frame(struct os *s, struct ui *u, const struct input *in) {
     int row = 2;
     if (view == EV_INPUT) {
         lcd_text(u, 0, row, "FX:");
-        field_y(u, 3, row * CELL_H, atomic_load(&s->fx.on) ? "ON" : "OFF", f == EF_ON);
+        field_y(u, 3, lcd_row_y(row), atomic_load(&s->fx.on) ? "ON" : "OFF", f == EF_ON);
         lcd_text(u, 9, row, "Input:");
-        field_y(u, 15, row * CELL_H, INPUTS[infx_input_of(s)], f == EF_IN);
+        field_y(u, 15, lcd_row_y(row), INPUTS[infx_input_of(s)], f == EF_IN);
         row++;
         if (s->input_src == INPUT_INST) {
             lcd_text(u, 0, row, "Gain:");
             snprintf(v, sizeof v, "+%dDB", s->inst_gain);
-            field_y(u, 5, row * CELL_H, v, f == EF_GAIN);
+            field_y(u, 5, lcd_row_y(row), v, f == EF_GAIN);
             lcd_text(u, 13, row, "Bright:");
             snprintf(v, sizeof v, "%d", s->inst_bright);
-            field_y(u, 20, row * CELL_H, v, f == EF_BRT);
+            field_y(u, 20, lcd_row_y(row), v, f == EF_BRT);
             row++;
         }
     } else if (view == EV_INSERT) {
         lcd_text(u, 0, row, "Mode:");
-        field_y(u, 5, row * CELL_H, s->ins_by_pad ? "TO PAD" : "TO TRACK", f == EF_MODE);
+        field_y(u, 5, lcd_row_y(row), s->ins_by_pad ? "TO PAD" : "TO TRACK", f == EF_MODE);
         cpu_meter(u, row, cpu, cpu_high);
         row++;
     }
     // CATEGORY: where the EFFECT field looks, for the row with the '>'.
     lcd_text(u, 0, row, "Category:");
-    field_y(u, 9, row * CELL_H, ecat_name(cat), f == EF_CAT);
+    field_y(u, 9, lcd_row_y(row), ecat_name(cat), f == EF_CAT);
     if (view == EV_INSERT && pages > 1) { // the picked row's controls: which three of them are shown
         snprintf(v, sizeof v, "%d/%d", s->fxe_page + 1, pages);
         lcd_text(u, LCD_COLS - (int)strlen(v), row, v);
@@ -1878,7 +1884,7 @@ static void effects_frame(struct os *s, struct ui *u, const struct input *in) {
         row++;
     }
     for (int i = 0; i < rows; i++, row++) {
-        int t = atomic_load(row_type(s, view, i)), y = row * CELL_H;
+        int t = atomic_load(row_type(s, view, i)), y = lcd_row_y(row);
         if (i == r) lcd_glyph(u, col_x(0), y, '>', LCD_FG);
         char id[4];
         snprintf(id, sizeof id, view == EV_TRACK ? "%c" : "%d", view == EV_TRACK ? 'A' + i : i + 1);
@@ -1904,7 +1910,7 @@ static void effects_frame(struct os *s, struct ui *u, const struct input *in) {
     }
     // K1 to K3, top to bottom: this page's controls, NAME=VALUE in the ASR-10's way.
     for (int k = 0; k < nk; k++, row++) {
-        int i = base + k, var = fx_is_asr(type) && i == 0, y = row * CELL_H;
+        int i = base + k, var = fx_is_asr(type) && i == 0, y = lcd_row_y(row);
         snprintf(v, sizeof v, "%s=", fx_param_name(type, i));
         text_y(u, 0, y, v);
         char pv[32];

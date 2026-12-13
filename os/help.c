@@ -82,8 +82,21 @@ static const struct {
      "Press a pad to pick the sound (Velocity) or the root (Tune).\f"
      "LEVELS cycles Velocity, Tune, then off.\n"
      "Tip: in Tune, PAD BANK reaches further up and down the scale."},
+    {OS_MIXER, 1, "Pad Mixer",
+     "The sixteen pads of the bank, in the active track's program. Hit a pad to pick it: it "
+     "plays. - and +: the pad before or after. PAD BANK: the next sixteen.\n"
+     "Slider: the pad's Volume (it takes over once it reaches the value). Wheel: its pan. "
+     "The same Volume and pan as on its sound's pages.\n"
+     "B1 Mute, B2 Solo: the pad's, as on Track Mute.\n"
+     "FX Routing SIMPLE: K1-K3 send the pad to sends A, B and C (set on the Effects page, "
+     "KNOB FX), on top of what its track sends. Shift+B1: every pad's sends to 0.\f"
+     "Shift+Pad 9 again: the Track Mixer (each track's level, pan, EQ and sends); again: USB "
+     "Indiv Out; again: back here.\n"
+     "A note is heard at its pad's Volume and its track's level together.\n"
+     "An S600 or S600 MULTI program is one instrument, and a MIDI track has no sounds: there "
+     "the mixer shows the tracks."},
     {OS_MIXER, -1, "Track Mixer",
-     "Sixteen tracks a bank. Pick a track: a pad (its strip in this bank), or - and + (the "
+     "Shift+Pad 9 on the Pad Mixer. Sixteen tracks a bank. Pick a track: a pad (its strip in this bank), or - and + (the "
      "track before or after, on into the next bank). PAD BANK: the next sixteen.\n"
      "Slider: level (it takes over once it reaches the value). Wheel: pan.\n"
      "B1 Mute.\nB2 Solo.\n"
@@ -346,7 +359,7 @@ static const struct {
      "Src TRACKS: each track's Output and Volume there, after its fader, pan, inserts and EQ. The MPC's "
      "own outputs keep the whole mix.\n"
      "K1 the track (or pad), K2 its Indiv Out Volume, K3 its Output.\n"
-     "Pads pick the note or track. B1 the mixer. Shift+Pad 9 again: the mixer."},
+     "Pads pick the note or track. B1 the mixer. Shift+Pad 9 again: the mixer's pads."},
     {OS_COPYEV, -1, "Copy Events",
      "Copies notes and fader moves: from a sequence and track (0 is every track, each onto "
      "its own), a range and pads you press (none is all), to a sequence, track and start.\n"
@@ -671,6 +684,8 @@ static int section_of(const struct os *s, int screen) {
     for (int i = 0; i < NHELP; i++)
         if (screen == OS_INFX) { // SIMPLE's Effects page (1) or CLASSIC's
             if (HELP[i].screen == screen && HELP[i].record_page == (s->fx_routing == ROUTE_RACK ? 1 : -1)) return i;
+        } else if (screen == OS_MIXER) { // its pads (1) or its tracks
+            if (HELP[i].screen == screen && HELP[i].record_page == (s->mixer_padview ? 1 : -1)) return i;
         } else if (HELP[i].screen == screen &&
                    (HELP[i].record_page < 0 || HELP[i].record_page == (screen == OS_MULTI ? s->multi_page : s->record_page)))
             return i;

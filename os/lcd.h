@@ -30,6 +30,10 @@ void lcd_dot(struct ui *u, int x, int y, uint32_t color); // one 2x2 LCD pixel
 void lcd_fill(struct ui *u, int x, int y, int w, int h, uint32_t color);
 void lcd_char(struct ui *u, int col, int row, char c, uint32_t color);
 void lcd_glyph(struct ui *u, int x, int y, char c, uint32_t color); // a character at any pixel position
+extern int lcd_ink_check, lcd_ink_hits; // tests: letters drawn over letters (lcd.c)
+// The rows under the key row: `off` pixels down and `pitch` apart (0 and CELL_H as a rule).
+void lcd_rows(int off, int pitch);
+int lcd_row_y(int row); // a row's top, in pixels
 void lcd_text(struct ui *u, int col, int row, const char *s);
 // The Layout setting (Additional Settings): DEFAULT, or the MPC2000XL's: its letters on every
 // page, function keys as tabs, dotted rules, and its main screen and Track Mute page.

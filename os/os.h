@@ -207,6 +207,10 @@ struct os {
     int s600_trim;              // the Sample screen's Trim page is showing as the S600's Trim
     int mixer_track;            // the track mixer's selected channel, 0..SEQ_TRACKS-1
     int mixer_ask;              // the mixer's Reset EQ question is up
+    int mixer_pads;             // the mixer's view: the program's pads (1, as on the MPC60 and 3000), or the tracks
+    int mixer_padview;          // the pad view is showing (mixer_pads, on an MPC program's drum track)
+    int mixer_pad_seen;         // the pad view: the pad the slider and knobs last worked on
+    int pad_bank_back;          // the pads' bank from before the track mixer took PAD BANK for its tracks, or -1
     struct midi_settings midi;
     int km_owner[ENGINE_KEYMAPS]; // MULTI: which S600 slot (1 + it) each engine key map is, or 0
     int prog_refresh, prog_inst;  // Program Config: a program (1 + it) whose Type or Inst changed, and its new Inst (+ 2)
@@ -564,6 +568,7 @@ int os_knob_take(const struct os *s, int *caught, int last, int now, int at);
 
 // Programs. The engine slot of a pad in the current program.
 int os_pad_slot(const struct os *s, int pad);
+void os_select_pad(struct os *s, int slot); // as a pad hit selects it
 // Makes `program` the one played and edited from the pads.
 void os_set_program(struct os *s, int program);
 // Copies a whole program over another. The samples are shared, not duplicated.

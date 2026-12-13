@@ -43,6 +43,17 @@ The design is described in [docs/audio-architecture.md](docs/audio-architecture.
 - **Muted pads** light red (white if Pad Lights is RED), on the Track Mute page and on the pages that show the bank's sounds.
 - **Playing pads** flash for a moment when their sound starts, played by hand or by the sequencer.
 
+### Pad mixer
+
+Shift + Pad 9 opens the mixer on the pads of the current bank, as the MPC60 and MPC3000 mix screens do. Upstream's mixer shows tracks only.
+
+- A pad hit selects the pad and plays it.
+- Slider: the pad's Volume. Wheel: its pan. These are the values on the sound's own pages.
+- B1 and B2: Pad Mute and Pad Solo, the same ones as on the Track Mute page.
+- K1 to K3 (FX Routing SIMPLE): the pad's own sends to buses A, B and C, added to its track's sends. Saved with the program; programs saved before load with the sends at 0.
+- Shift + Pad 9 again: the track mixer (opening on the active track), then USB Indiv Out, then the pads again.
+- An S600 or S600 MULTI program is one instrument across the pads, and a MIDI track has no sounds, so there the mixer shows the tracks.
+
 ### Controls and saving
 
 - **MUTE held**: the Track Mute page is up while MUTE is held, from any page, and letting go returns to the page before. A quick press opens the page to stay, as in the original.

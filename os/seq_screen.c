@@ -1389,10 +1389,29 @@ static const struct label ERASE_LABELS[] = {
 
 #define MIXER_BANKS ((SEQ_TRACKS + 15) / 16) // A to G: tracks 1 to 99
 
+// The pad view is for an MPC program on a drum track: an S600 or MULTI program is one instrument
+// across the pads, and a MIDI track has no sounds here. Takes the sequencer's lock.
+static int pad_view_ok(struct os *s) {
+    return os_track_type(s) != TRACK_MIDI && !s->programs[s->program].s600;
+}
+
+// On the view last used: the pads of the program (the selected pad's bank), or the tracks (the
+// active track; coming back from one of the mixer's own pages, the strip it was on).
 void seq_mixer_open(struct os *s) {
-    if (s->bank >= MIXER_BANKS) s->bank = MIXER_BANKS - 1;
+    int back = s->screen == OS_OUTS || s->screen == OS_SENDS || s->screen == OS_RACK || s->screen == OS_INSERT || s->screen == OS_EQ;
+    s->mixer_padview = s->mixer_pads && pad_view_ok(s);
     s->screen = OS_MIXER;
     s->fader_caught = 0;
+    s->mixer_ask = 0;
+    for (int i = 0; i < 3; i++) s->knob_caught[i] = 0;
+    if (s->mixer_padview) {
+        s->bank = s->selected / 16;
+        s->pad_bank_back = -1; // the pads' bank is this page's too
+        return;
+    }
+    if (s->pad_bank_back < 0) s->pad_bank_back = s->bank; // the tracks' banks from here: the pads' bank comes back on leaving (os.c)
+    if (!back) s->mixer_track = s->seq.track, s->bank = s->mixer_track / 16;
+    if (s->bank >= MIXER_BANKS) s->bank = MIXER_BANKS - 1;
     s->mixer_track = s->bank * 16 + s->mixer_track % 16;
     if (s->mixer_track >= SEQ_TRACKS) s->mixer_track = SEQ_TRACKS - 1;
 }
@@ -1541,39 +1560,176 @@ static void draw_knob(struct ui *u, int cx, int cy, int r, double turn, int fill
 // the name (dotted when muted), and a line between strips. In LCD dots, 10 wide.
 #define STRIP 10
 #define STRIP_TOP (58 + XL_DROP / 2) // dots down: the track's settings, sends or EQ above (lower on the 2000XL layout)
-static void draw_strip(struct ui *u, int i, int track, const struct seq_track *k, int selected) {
+static void draw_strip(struct ui *u, int i, const char *name, int level, int pan, int mute, int solo, int selected, int empty) {
     int x0 = (i * STRIP) * 2, y0 = STRIP_TOP * 2;
 #define DOT(x, y) lcd_dot(u, x0 + (x) * 2, y0 + (y) * 2, LCD_FG)
     static const char *const knob[9] = {"..#####..", ".#.....#.", "#.......#", "#.......#", "#.......#",
                                         "#.......#", "#.......#", ".#.....#.", "..#####.."};
-    for (int y = 0; y < 9; y++)
+    for (int y = 0; y < 9 && !empty; y++)
         for (int x = 0; x < 9; x++)
-            if (knob[y][x] == '#' || (k->solo && y > 0 && y < 8 && x > 0 && x < 8 && knob[y][x] == '.' &&
+            if (knob[y][x] == '#' || (solo && y > 0 && y < 8 && x > 0 && x < 8 && knob[y][x] == '.' &&
                                        (y > 1 || (x > 1 && x < 7)) && (y < 7 || (x > 1 && x < 7))))
                 DOT(x, y);
-    double a = k->pan / 50.0 * 2.356; // the pointer: up at centre, 135 degrees at L50 and R50
-    for (int r = 0; r <= 3; r++) {
+    double a = pan / 50.0 * 2.356; // the pointer: up at centre, 135 degrees at L50 and R50
+    for (int r = 0; r <= 3 && !empty; r++) {
         int px = 4 + (int)lround(sin(a) * r), py = 4 - (int)lround(cos(a) * r);
-        lcd_dot(u, x0 + px * 2, y0 + py * 2, k->solo ? LCD_BG : LCD_FG);
+        lcd_dot(u, x0 + px * 2, y0 + py * 2, solo ? LCD_BG : LCD_FG);
     }
     if (selected) {
         for (int x = 2; x <= 6; x++) DOT(x, 10);
         for (int x = 3; x <= 5; x++) DOT(x, 11);
         DOT(4, 12);
     }
-    char name[4];
-    snprintf(name, sizeof name, "%c%02d", 'A' + track / 16, track + 1);
-    for (int c = 0; c < 3; c++) lcd_glyph(u, x0, y0 + (15 + c * 10) * 2, name[c], LCD_FG);
-    int top = 15, bottom = 119 - STRIP_TOP, h = k->level * (bottom - top) / 100; // the fader, up to the level
-    for (int y = bottom - h; y <= bottom; y++)
-        if (!k->mute || y % 3 == 0) DOT(6, y), DOT(7, y);
+    for (int c = 0; c < 3 && name[c]; c++) lcd_glyph(u, x0, y0 + (15 + c * 10) * 2, name[c], LCD_FG);
+    int top = 15, bottom = 119 - STRIP_TOP, h = level * (bottom - top) / 100; // the fader, up to the level
+    for (int y = bottom - h; y <= bottom && !empty; y++)
+        if (!mute || y % 3 == 0) DOT(6, y), DOT(7, y);
     for (int y = 0; y < 120 - STRIP_TOP; y++) DOT(STRIP - 1, y);
 #undef DOT
 }
 
+// A send's knob at its level, and two rows under it: the bus and the level, then the bus's effect
+// in the eight letters a knob has (the Effects page has the name in full).
+static void draw_send_knob(struct os *s, struct ui *u, int b, int level, int dy) {
+    int cx = 22 + b * 56;
+    char name[8], fxn[24];
+    draw_knob(u, cx, 24 + dy / 2, 5, level / 50.0 - 1, 0);
+    int ft = atomic_load(&s->rack.type[b][0]);
+    snprintf(name, sizeof name, "%c:%d", 'A' + b, level);
+    snprintf(fxn, sizeof fxn, "%.8s", ft > FX_OFF ? fx_name(ft) : "OFF");
+    const char *ln[2] = {name, fxn};
+    for (int i = 0; i < 2; i++) {
+        int x = cx * 2 - (int)strlen(ln[i]) * CELL_W / 2;
+        for (int c = 0; ln[i][c]; c++) lcd_glyph(u, (x < 0 ? 0 : x) + c * CELL_W, 65 + dy + i * CELL_H, ln[i][c], LCD_FG);
+    }
+}
+
+// ---- The mixer's pad view, as the MPC60's and MPC3000's mix screens: the bank's sixteen pads ----
+// A pad hit picks the pad and plays it. The slider is its Volume, the wheel its pan (the ones on
+// its sound's pages), B1 and B2 its Pad Mute and Pad Solo (Track Mute's), and with FX Routing
+// SIMPLE K1-K3 its own sends to buses A-C, on top of its track's.
+static void mixer_pads_frame(struct os *s, struct ui *u, const struct input *in) {
+    struct seq *sq = &s->seq;
+    int rack = s->fx_routing == ROUTE_RACK, asked = s->mixer_ask; // (asked: B1 and B3 answer it this frame, nothing else)
+    if (s->mixer_ask) { // Shift + B1 <Reset Send>: every pad's sends back to 0, once confirmed
+        if (input_down(in, IN_B3)) {
+            os_undo_save(s, "Reset Send");
+            for (int i = 0; i < OS_PADS; i++) {
+                if (!s->pads[i].s) continue;
+                memset(s->pads[i].p.send, 0, sizeof s->pads[i].p.send);
+                os_pad_push(s, i);
+            }
+            os_toast(s, u, "Sends reset on every pad");
+            s->mixer_ask = 0;
+        } else if (input_down(in, IN_B1)) {
+            s->mixer_ask = 0;
+        }
+    } else if (input_down(in, IN_B1) && in->shift && rack) {
+        s->mixer_ask = 1;
+    }
+    int step = s->mixer_ask || in->shift ? 0 : input_down(in, IN_PLUS) - input_down(in, IN_MINUS);
+    if (step) { // - and +: the pad before or after, on into the next bank
+        int to = clampi(s->selected + step, 0, OS_PADS - 1);
+        os_select_pad(s, to), s->bank = to / 16;
+    }
+    if (s->selected / 16 != s->bank) os_select_pad(s, s->bank * 16 + s->selected % 16); // PAD BANK: the same place in the next sixteen
+    int sel = s->selected;
+    if (sel != s->mixer_pad_seen) { // another pad: the slider and the knobs wait to reach its values
+        s->mixer_pad_seen = sel;
+        s->fader_caught = 0;
+        for (int i = 0; i < 3; i++) s->knob_caught[i] = 0;
+    }
+    struct os_pad *pad = &s->pads[sel];
+    pthread_mutex_lock(&sq->lock);
+    int kit = current(s)->track[sq->track].kit;
+    if (kit < 0 || kit >= ENGINE_PROGRAMS) kit = 0;
+    if (!asked && !s->mixer_ask && !in->shift) {
+        unsigned char *m = &sq->pad_mute[kit][sel], *so = &sq->pad_solo[kit][sel];
+        if (input_down(in, IN_B1)) *m = !*m, seq_record_switch(sq, sq->track, AUTO_PMUTE, sel, *m, !*m); // <Mute>
+        if (input_down(in, IN_B2)) *so = !*so, seq_record_switch(sq, sq->track, AUTO_PSOLO, sel, *so, !*so); // <Solo>
+    }
+    unsigned char mute[16], solo[16];
+    for (int i = 0; i < 16; i++) mute[i] = sq->pad_mute[kit][s->bank * 16 + i], solo[i] = sq->pad_solo[kit][s->bank * 16 + i];
+    int muted = sq->pad_mute[kit][sel], soloed = sq->pad_solo[kit][sel];
+    pthread_mutex_unlock(&sq->lock);
+    int changed = 0, send_changed = -1, vol_pos = -1;
+    if (in->fader_moved) { // the slider is the pad's Volume, once it reaches it, so nothing jumps
+        int last = s->fader_last, now = in->fader;
+        s->fader_last = now;
+        int pos = pad->s ? os_knob_take(s, &s->fader_caught, last, now, pad->p.volume * 127 / 100) : -1;
+        if (pos >= 0) pad->p.volume = pos * 100 / 127, changed = 1, vol_pos = pos;
+    }
+    // The wheel pans it (not while a knob or the slider is being worked: that shakes the wheel too).
+    int d = os_ctl_busy(s) || s->mixer_ask ? 0 : in->encoder;
+    if (d && pad->s) pad->p.pan = clampi(pad->p.pan + d, -50, 50), changed = 1;
+    for (int b = 0; rack && b < 3; b++) { // K1-K3: its sends to buses A-C, caught like the slider
+        if (!in->knob_moved[b]) continue;
+        int last = s->knob_last[b], now = in->knob[b];
+        s->knob_last[b] = now;
+        int pos = pad->s ? os_knob_take(s, &s->knob_caught[b], last, now, pad->p.send[b] * 127 / 100) : -1;
+        if (pos >= 0) pad->p.send[b] = pos * 100 / 127, changed = 1, send_changed = b;
+    }
+    if (changed) os_pad_push(s, sel); // the notes it is playing follow at once
+    if (vol_pos >= 0) seq_record_auto(sq, sel, AUTO_VOL, vol_pos); // while recording: into the sequence, as on its sound's page
+
+    char line[LCD_COLS + 8], pan[8], name[4];
+    if (s->mixer_ask) {
+        lcd_text(u, 0, KEY_ROW, "<No>");
+        lcd_text(u, 21, KEY_ROW, "<Yes>");
+    } else if (in->shift) {
+        if (rack) lcd_text(u, 0, KEY_ROW, "<Reset Send>");
+    } else {
+        if (muted) lcd_inverse(u, 0, KEY_ROW, "<Mute>");
+        else lcd_text(u, 0, KEY_ROW, "<Mute>");
+        if (soloed) lcd_inverse(u, 9, KEY_ROW, "<Solo>");
+        else lcd_text(u, 9, KEY_ROW, "<Solo>");
+    }
+    int dy = XL_DROP;
+    pad_name(sel, name, sizeof name);
+    snprintf(line, sizeof line, "Pad:%s %-.11s", name, pad->s ? pad->name : "(no sound)");
+    lcd_text_y(u, 0, CELL_H + dy, line);
+    snprintf(line, sizeof line, "Pgm:%02d", s->program + 1);
+    lcd_text_y(u, 19, CELL_H + dy, line);
+    for (int b = 0; rack && b < 3; b++) draw_send_knob(s, u, b, pad->s ? pad->p.send[b] : 0, dy);
+    if (pad->s) {
+        pan_text(pad->p.pan, pan, sizeof pan);
+        snprintf(line, sizeof line, "Level:%3d Pan:%-3s", pad->p.volume, pan);
+        lcd_text_y(u, 0, 98 + dy, line);
+    }
+    for (int i = 0; i < 16; i++) {
+        int slot = s->bank * 16 + i;
+        const struct os_pad *p = &s->pads[slot];
+        pad_name(slot, name, sizeof name);
+        draw_strip(u, i, name, p->p.volume, p->p.pan, mute[i], solo[i], slot == sel, !p->s);
+    }
+    if (s->mixer_ask) {
+        lcd_inverse(u, 0, 2, " Reset the sends A-C on   ");
+        lcd_inverse(u, 0, 3, " every pad to 0?          ");
+    }
+    if (send_changed >= 0) {
+        char g[16];
+        snprintf(g, sizeof g, "Send %c %d", 'A' + send_changed, pad->p.send[send_changed]);
+        os_toast(s, u, g);
+    }
+}
+
+
 void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
     struct seq *sq = &s->seq;
+    int pads = s->mixer_pads && pad_view_ok(s);
+    if (pads != s->mixer_padview) { // the active track or its program changed under the page: the view that fits it
+        s->mixer_padview = pads, s->mixer_ask = 0, s->fader_caught = 0;
+        for (int i = 0; i < 3; i++) s->knob_caught[i] = 0;
+        if (pads) s->pad_bank_back = -1;
+        else if (s->pad_bank_back < 0) s->pad_bank_back = s->bank;
+        s->bank = pads ? s->selected / 16 : s->mixer_track / 16;
+    }
+    if (pads) {
+        mixer_pads_frame(s, u, in);
+        return;
+    }
     int bus_view = s->fx_routing == ROUTE_RACK && !s->mixer_eq; // SIMPLE, K1-K3 on the buses
+    int asked = s->mixer_ask; // the question up at the start of the frame: B1 and B3 answer it, nothing else
     if (s->mixer_ask && bus_view) { // Shift + B1 <Reset Bus>: every track's bus sends back to 0, once confirmed
         if (input_down(in, IN_B3)) {
             os_undo_save(s, "Reset Send");
@@ -1640,7 +1796,7 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
     int t = s->mixer_track;
     struct seq_track *k = &current(s)->track[t];
     int changed = 0, eq_changed = 0;
-    if (!s->mixer_ask && !in->shift) {
+    if (!asked && !s->mixer_ask && !in->shift) {
         if (input_down(in, IN_B1)) { // <Mute>
             k->mute = !k->mute;
             mutes_changed(s);
@@ -1723,18 +1879,7 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
         int cx = 22 + b * 56;
         char name[8];
         if (sends) { // the sends instead: each knob at its level, the bus and level under it
-            draw_knob(u, cx, 24 + dy / 2, 5, send[b] / 50.0 - 1, 0);
-            // Two rows under it: the bus and its level, then its effect, in the eight letters a
-            // knob has (the Effects page has the name in full).
-            char fxn[24];
-            int ft = atomic_load(&s->rack.type[b][0]);
-            snprintf(name, sizeof name, "%c:%d", 'A' + b, send[b]);
-            snprintf(fxn, sizeof fxn, "%.8s", ft > FX_OFF ? fx_name(ft) : "OFF");
-            const char *ln[2] = {name, fxn};
-            for (int i = 0; i < 2; i++) {
-                int x = cx * 2 - (int)strlen(ln[i]) * CELL_W / 2;
-                for (int c = 0; ln[i][c]; c++) lcd_glyph(u, (x < 0 ? 0 : x) + c * CELL_W, 65 + dy + i * CELL_H, ln[i][c], LCD_FG);
-            }
+            draw_send_knob(s, u, b, send[b], dy);
             continue;
         } else {
             draw_knob(u, cx, 24 + dy / 2, 5, q.on ? (double)gain[b] / max : 0, 0);
@@ -1754,7 +1899,10 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
     for (int i = 0; i < 16; i++) {
         int track = s->bank * 16 + i;
         if (track >= SEQ_TRACKS) break;
-        draw_strip(u, i, track, &current(s)->track[track], track == t);
+        const struct seq_track *st = &current(s)->track[track];
+        char sn[8];
+        snprintf(sn, sizeof sn, "%c%02d", 'A' + track / 16, track + 1);
+        draw_strip(u, i, sn, st->level, st->pan, st->mute, st->solo, track == t, 0);
     }
     if (s->mixer_ask && bus_view) {
         lcd_inverse(u, 0, 2, " Reset the sends A-C on   ");
@@ -2097,7 +2245,8 @@ void seq_outs_pad(struct os *s, int slot) {
 
 void seq_outs_frame(struct os *s, struct ui *u, const struct input *in) {
     struct seq *sq = &s->seq;
-    if (input_down(in, IN_B1)) { // <Mixer>
+    if (input_down(in, IN_B1)) { // <Mixer>: its tracks from Source TRACKS, else the view last used
+        if (s->outs_by_track) s->mixer_pads = 0;
         seq_mixer_open(s);
         ui_wake(u, 1);
         return;
@@ -2425,9 +2574,19 @@ int seq_shift_pad(struct os *s, struct ui *u, int pad) {
         os_toast(s, u, off ? "Timing Correct: Off" : "Timing Correct: On");
         return 1;
     }
-    case 8: // the track mixer; pressed again, USB Indiv Out; again, the mixer
-        if (s->screen == OS_MIXER) seq_outs_open(s);
-        else seq_mixer_open(s);
+    case 8: // the mixer, on the view last used; pressed again: its pads, its tracks, USB Indiv Out, in turn
+        if (s->screen == OS_MIXER && s->mixer_padview) {
+            s->mixer_pads = 0;
+            seq_mixer_open(s);
+            os_toast(s, u, "Mixer: Tracks");
+        } else if (s->screen == OS_MIXER) {
+            seq_outs_open(s);
+        } else {
+            int again = s->screen == OS_OUTS;
+            if (again) s->mixer_pads = 1;
+            seq_mixer_open(s);
+            if (again && s->mixer_padview) os_toast(s, u, "Mixer: Pads");
+        }
         return 1;
     case 13:
         if (s->screen == OS_TC) s->cursor_tc = 0; // pressed again: the first field

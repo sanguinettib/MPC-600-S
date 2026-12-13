@@ -18,6 +18,12 @@ void alsa_out_usb_restore(int input_src); // and opened again as set
 int alsa_out_codec_volume(int level);
 unsigned alsa_out_xruns(void);
 unsigned alsa_out_usb_gaps(unsigned *out_gaps); // gaps in the USB audio in (returned) and out, so far
+// The USB input, for the log. starved: the computer sent too little and the ring ran dry;
+// overrun: it sent too much; xruns: the USB device's own buffer ran over; ppm: the computer's
+// clock against the codec's, as learnt; fill_lo, fill_hi: the ring's fill, in frames, since last
+// asked. 1 while audio comes in.
+struct usb_in_stats { unsigned starved, overrun, xruns; int ppm, fill_lo, fill_hi; };
+int alsa_out_usb_in_stats(struct usb_in_stats *st);
 int alsa_out_speaker_on(void); // 1 on, 0 off, -1 not known
 
 // Turns the built-in speaker on, or off while headphones or the line out are plugged in.

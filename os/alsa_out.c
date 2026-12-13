@@ -245,7 +245,12 @@ static void rd_frame(const float *ring, double pos, float *l, float *r) {
     }
     *l = sl, *r = sr;
 }
-#define USB_FILL 1024 // the fill the reader steers to: about 23 ms
+#define USB_FILL 1024 // the fill the readers to the computer steer to: about 23 ms
+// The input's: 13 ms. The reader takes 128 frames at a time and the USB device hands over 64 or
+// so, so the fill moves about 100 frames either side of this (simulated with the clocks 300 ppm
+// apart and packets up to 1 ms late: 471 to 677); a gap is called under 272.
+#define USB_IN_FILL 576
+#define USB_IN_CHUNK 64 // frames the USB device hands over at a time, where it will: 1.5 ms (else 256)
 static struct {
     atomic_int run, live, present;
     int fd, format, bytes;
@@ -255,6 +260,7 @@ static struct {
     double read;         // where the audio thread reads, in frames all told
     int waiting;         // audio thread: starved, and silent until the ring is back at the fill
     double ratio;        // how far it moves for each output frame
+    double trim;         // the part of that learnt over time: how far the computer's clock is from the codec's
 } usb = {.fd = -1, .ratio = 1.0};
 
 
@@ -279,6 +285,18 @@ static atomic_uint usb_in_gaps, usb_out_gaps;
 unsigned alsa_out_usb_gaps(unsigned *out_gaps) {
     *out_gaps = atomic_load(&usb_out_gaps);
     return atomic_load(&usb_in_gaps);
+}
+
+// The USB input in more detail, for the log: what each gap was, the computer's clock against the
+// codec's, and how full the ring has been since last asked.
+static atomic_uint usb_in_starved, usb_in_overrun, usb_in_xruns;
+static atomic_int usb_in_ppm, usb_in_fill_lo = INT_MAX, usb_in_fill_hi = -1;
+int alsa_out_usb_in_stats(struct usb_in_stats *st) {
+    st->starved = atomic_load(&usb_in_starved), st->overrun = atomic_load(&usb_in_overrun);
+    st->xruns = atomic_load(&usb_in_xruns);
+    st->ppm = atomic_load(&usb_in_ppm);
+    st->fill_lo = atomic_exchange(&usb_in_fill_lo, INT_MAX), st->fill_hi = atomic_exchange(&usb_in_fill_hi, -1);
+    return atomic_load(&usb.live) && st->fill_hi >= 0; // live, and audio has come in
 }
 
 // A stream on the USB audio gadget: each of its cards (UAC2Gadget, and UAC2Gadget_1 when the
@@ -322,8 +340,12 @@ static void *usb_thread(void *arg) {
         if (poll(&p, 1, 100) <= 0) continue; // nothing from the computer: try again, so it can stop
         struct snd_xferi x = {.buf = raw, .frames = 256};
         if (ioctl(usb.fd, SNDRV_PCM_IOCTL_READI_FRAMES, &x) != 0) {
-            if (errno == EPIPE) ioctl(usb.fd, SNDRV_PCM_IOCTL_PREPARE), atomic_fetch_add(&usb_in_gaps, 1u);
-            else if (errno != EAGAIN && errno != EINTR) nap_ms(10);
+            if (errno == EPIPE) {
+                // The gadget's buffer ran over. Prepared again it must be started again too: a
+                // prepared input has nothing to read, so the poll above would wait on it for good.
+                ioctl(usb.fd, SNDRV_PCM_IOCTL_PREPARE), ioctl(usb.fd, SNDRV_PCM_IOCTL_START);
+                atomic_fetch_add(&usb_in_gaps, 1u), atomic_fetch_add(&usb_in_xruns, 1u);
+            } else if (errno != EAGAIN && errno != EINTR) nap_ms(10);
             else nap_ms(1); // real time: never spin on a stream with nothing to give
             continue;
         }
@@ -348,12 +370,13 @@ static void *usb_thread(void *arg) {
 static int usb_open(void) {
     rd_init();
     if (usb.fd >= 0) return 0;
-    int fd = usb_stream(1, 2, 256, 8, &usb.bytes);
+    int fd = usb_stream(1, 2, USB_IN_CHUNK, 32, &usb.bytes); // the same 2048 frames of room, in shorter chunks
+    if (fd < 0) fd = usb_stream(1, 2, 256, 8, &usb.bytes);
     if (fd < 0) return -1;
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     usb.fd = fd;
     atomic_store(&usb.written, 0u);
-    usb.read = 0, usb.ratio = 1.0;
+    usb.read = 0, usb.ratio = 1.0, usb.trim = 0;
     atomic_store(&usb.run, 1);
     if (start_usb_thread(&usb.thread, usb_thread) != 0) {
         close(fd);
@@ -374,32 +397,64 @@ static void usb_close(void) {
     usb.fd = -1;
 }
 
-// A period from the ring into in (stereo), steering the ring's fill to USB_FILL. Silence while
-// the computer sends nothing.
+// A period from the ring into in (stereo), steering the ring's fill to USB_IN_FILL. Silence while
+// the computer sends nothing. A gap starts and ends with a fade a period long, not a step.
+#define USB_STEER 0.002 // the most the fill's error, and what is learnt, each move the reading: 2000 ppm
+#define USB_LEARN 1e-7  // of the error a period: slow enough not to swing (with USB_STEER, just damped)
 static void usb_take(float *in, int frames) {
     unsigned w = atomic_load_explicit(&usb.written, memory_order_acquire);
     double fill = (double)w - usb.read;
+    // The fill steered to: USB_IN_FILL at the codec's usual 128 frames a period. A longer period
+    // (256 or 512, where the codec will not take 128) needs four of its own in hand, or every
+    // period would be the ring's last.
+    const double target = frames * 4 + RD_TAPS > USB_IN_FILL ? frames * 4 + RD_TAPS : USB_IN_FILL;
+
     // Starved: silence until the ring is back at the fill, from where the reading stopped. (It
     // used to go back by the fill each period: with the computer gone quiet, the last 23 ms
     // played round and round, and a gap was counted, and logged to the card, 40 times a second.)
     // Overrun: on again at the fill behind the writer.
     int over = fill > USB_RING - frames * 2;
-    if (fill < frames + RD_TAPS || over || (usb.waiting && fill < USB_FILL)) {
+    if (fill < frames + RD_TAPS || over || (usb.waiting && fill < target)) {
         memset(in, 0, (size_t)frames * 2 * sizeof *in);
-        if (!usb.waiting && atomic_load_explicit(&usb.live, memory_order_relaxed) && w > 0) atomic_fetch_add(&usb_in_gaps, 1u); // once a gap
+        if (!usb.waiting && atomic_load_explicit(&usb.live, memory_order_relaxed) && w > 0) // once a gap
+            atomic_fetch_add(&usb_in_gaps, 1u), atomic_fetch_add(over ? &usb_in_overrun : &usb_in_starved, 1u);
         usb.waiting = 1;
-        if (over) usb.read = (double)w - USB_FILL;
+        if (over) usb.read = (double)w - target;
         if (usb.read < 0) usb.read = 0;
-        usb.ratio = 1.0;
+        usb.ratio = 1.0 + usb.trim;
         return;
     }
+    int resumed = usb.waiting;
+    if (resumed) usb.read = (double)w - target, fill = target; // on again a fill behind the writer: what was left from before the gap is old
+    if ((int)fill < atomic_load_explicit(&usb_in_fill_lo, memory_order_relaxed)) atomic_store_explicit(&usb_in_fill_lo, (int)fill, memory_order_relaxed); // while it plays
+    if ((int)fill > atomic_load_explicit(&usb_in_fill_hi, memory_order_relaxed)) atomic_store_explicit(&usb_in_fill_hi, (int)fill, memory_order_relaxed);
     usb.waiting = 0;
-    double err = (fill - USB_FILL) / USB_FILL; // above: read faster
-    double want = 1.0 + (err > 1 ? 1 : err < -1 ? -1 : err) * 0.0005;
+    // The last period the ring has: faded out, and silence from the next until it is full again.
+    int last = fill < frames * 2 + RD_TAPS;
+    // Above the fill: read faster. The fill's error steers at once, and what it adds up to over
+    // time is the clocks' difference, which is learnt (trim): the fill then comes back to target
+    // whatever the difference. Steering by the error alone left the ring as far off the fill as
+    // the clocks were apart: with a computer a few hundred ppm slow, close to empty, and each
+    // late packet a gap.
+    double err = (fill - target) / target;
+    err = err > 1 ? 1 : err < -1 ? -1 : err;
+    usb.trim += err * USB_LEARN;
+    usb.trim = usb.trim > USB_STEER ? USB_STEER : usb.trim < -USB_STEER ? -USB_STEER : usb.trim;
+    double want = 1.0 + err * USB_STEER + usb.trim;
     usb.ratio += (want - usb.ratio) * 0.01; // a slow glide: no audible wobble
+    atomic_store_explicit(&usb_in_ppm, (int)(usb.trim * 1e6), memory_order_relaxed); // the clocks' difference, as learnt
     for (int i = 0; i < frames; i++) {
-        rd_frame(usb.ring, usb.read, &in[i * 2], &in[i * 2 + 1]);
+        float *f = &in[i * 2];
+        rd_frame(usb.ring, usb.read, &f[0], &f[1]);
         usb.read += usb.ratio;
+        if (resumed || last) {
+            float k = (float)(last ? frames - 1 - i : i + 1) / (float)frames;
+            f[0] *= k, f[1] *= k;
+        }
+    }
+    if (last) {
+        if (atomic_load_explicit(&usb.live, memory_order_relaxed)) atomic_fetch_add(&usb_in_gaps, 1u), atomic_fetch_add(&usb_in_starved, 1u);
+        usb.waiting = 1, usb.ratio = 1.0 + usb.trim;
     }
 }
 
@@ -475,12 +530,20 @@ static void *usbo_thread(void *arg) {
     (void)arg;
     float f[256 * 2];
     unsigned char raw[256 * 2 * 4];
+    int was_silent = 1;
     while (atomic_load(&usbo.run)) {
-        if (!atomic_load(&usbo.on) || atomic_load(&usbo.held) || atomic_load(&outs_active)) { // off, USB mode, or the outs have it
+        if (atomic_load(&usbo.held) || atomic_load(&outs_active)) { // USB mode, or the outs have it
             usbo_close_fd();
             nap_ms(200);
             continue;
         }
+        // USB Audio Out OFF: the stream to the computer is still fed, with silence. Left unfed,
+        // the audio an iPhone sent here had a 0.2 s silence every 2.7 s, 8% of it (recorded on the
+        // device as it arrived, 2026-12), and feeding it cured that. The 8% is 1 - 44.1/48: the
+        // kernel's USB audio device sends an unfed stream at its largest packet, 6 frames each
+        // 125 us, 48000 a second; its two directions share one clock, and an Apple host goes by
+        // the stream it receives. (The packets themselves were not looked at.)
+        int silent = !atomic_load(&usbo.on);
         if (usbo.fd < 0) atomic_store(&usbo.open, 1); // before trying, so USB mode waits for it either way
         if (usbo.fd < 0 && atomic_load(&usbo.held)) { // USB mode came in between
             atomic_store(&usbo.open, 0);
@@ -501,7 +564,16 @@ static void *usbo_thread(void *arg) {
             if (ioctl(usbo.fd, SNDRV_PCM_IOCTL_PREPARE) != 0) usbo_close_fd();
             continue;
         }
-        usbo_take(f, 256);
+        if (silent) {
+            memset(f, 0, sizeof f);
+        } else {
+            if (was_silent) { // switched on: from the fill behind what the audio thread has put in
+                unsigned w = atomic_load(&usbo.written);
+                usbo.read = (double)w - USB_FILL < 0 ? 0 : (double)w - USB_FILL, usbo.ratio = 1.0;
+            }
+            usbo_take(f, 256);
+        }
+        was_silent = silent;
         for (int i = 0; i < 256 * 2; i++) {
             float x = f[i] > 1.0f ? 1.0f : f[i] < -1.0f ? -1.0f : f[i];
             int32_t a = (int32_t)(x * 2147483392.0f);

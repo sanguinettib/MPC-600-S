@@ -1178,6 +1178,7 @@ static int render(struct os *s, int song, int which, int track, int mono, const 
         atomic_store(&c.bpm10, atomic_load(&s->fx.bpm10));
         memcpy(e->send, s->engine->send, sizeof e->send);
         atomic_store(&e->sends_on, atomic_load(&s->engine->sends_on));
+        atomic_store(&e->pad_sends, atomic_load(&s->engine->pad_sends));
         atomic_store(&e->fx_pad, atomic_load(&s->engine->fx_pad));
         e->fx_hook = fx_engine_hook, e->fx_ctx = &c;
         if (rk && fx_rack_init(rk) == 0) fx_rack_copy(rk, &s->rack), c.rack = rk; // the FX Rack's buses, fresh

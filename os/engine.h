@@ -91,6 +91,9 @@ struct pad_params {
     // usb_follow_off (Follow ster vol: NO); otherwise the output follows the pad's Volume. Kept as
     // cut and off so a pad loaded from an older file (zeros) is at 100, following.
     int32_t usb_out, usb_vol_cut, usb_follow_off;
+    // The pad's own sends to the FX Rack's buses A, B and C (the pad mixer's K1-K3), 0..100, on top
+    // of its track's. Last, so a pad from an older file (zeros) sends nothing.
+    int32_t send[3];
 };
 
 enum { LFO_TRI, LFO_SINE, LFO_SQUARE, LFO_SAW_UP, LFO_SAW_DOWN, LFO_RANDOM, LFO_SHAPES };
@@ -199,6 +202,7 @@ struct engine {
     atomic_int play_pos[ENGINE_SLOTS]; // each pad's newest voice: where it is in its sound (frames), -1 none (the screens' playhead)
     atomic_int voices;
     atomic_uint started[ENGINE_SLOTS]; // the notes started on each pad so far, by hand or by the sequence (the pads' lights flash)
+    atomic_int light_track; // 1 + the track whose notes count there (0: every track's): tracks that share a program share its pads
     _Atomic float peak_l, peak_r;
     // The audio thread's copy of every pad, kept current by EV_SET_PAD and EV_UPDATE,
     // so the sequencer can play pads without reaching into the UI's data.
@@ -260,6 +264,7 @@ struct engine {
     float send[ENGINE_TRACKS][ENGINE_SENDS];
     float fxbus[ENGINE_SENDS + 1][ENGINE_MAX_BLOCK * 2];
     atomic_int sends_on; // Track FX is working: the sends are read
+    atomic_int pad_sends; // FX Routing SIMPLE: each pad's own sends to buses A-C are read too
     atomic_int fx_pad;   // the DRUM slot (its S600 slot too) whose voices go to the pad bus, or -1
     void (*fx_hook)(void *ctx, struct engine *e, float *out, int frames);
     void *fx_ctx;
