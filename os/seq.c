@@ -297,7 +297,7 @@ static void fire(struct seq *s, const struct block *b, const struct seq_track *k
         cancel_pending(s, 0, pad, 0, n->tune);
         add_pending_key(s, end, 0, pad, 0, n->tune);
     }
-    int midi_note = k->type == TRACK_MIDI ? n->note : seq_plays_s600(s, k) ? 60 + n->tune : seq_pad_note(n->note);
+    int midi_note = k->type == TRACK_MIDI ? n->note : seq_plays_s600(s, k) ? 60 + n->tune : seq_pad_note(n->note) + n->tune; // a 16 Levels Tune: the pad's note moved
     midi_note = midi_note < 0 ? 0 : midi_note > 127 ? 127 : midi_note;
     if (k->channel > 0 && !silent) {
         send3(s, 0x90 | (k->channel - 1), midi_note, vel);
@@ -364,7 +364,7 @@ static void tell_heard(struct seq *s, const struct block *b, const struct seq_se
         const struct seq_track *k = &q->track[t];
         if (!seq_track_used(k)) continue;
         int heard = !k->mute && (!solo || k->solo);
-        engine_track_mix(b->e, t + 1, heard ? k->level : 0, k->pan);
+        engine_track_mix_now(b->e, t + 1, heard ? k->level : 0, k->pan); // the audio thread: not through the ring
     }
 }
 

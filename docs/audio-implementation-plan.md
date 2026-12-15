@@ -1,6 +1,6 @@
 # Implementation plan: machine rate, clock emulation, conversion and bit depth
 
-Implements `audio-architecture.md` (section numbers below refer to it). Personal build, firmware 1.3.
+Historical plan for firmware 1.3. For current behavior see [the implemented reader](audio-architecture.md#1a-as-built-the-machine-is-a-rendering-stage) and [the system map](../ARCHITECTURE.md). Later stages below include proposals.
 
 ## Principles
 

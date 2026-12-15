@@ -4,3 +4,10 @@ os/local.mk
 .DS_Store
 tools/asr/roms/
 __pycache__/
+
+# Optional private ASR-10 sources and font
+/os/asr_gen.inc
+/os/asr_hall.c
+/os/asr_hall_*.inc
+/os/asr_r[0-9][0-9].c
+/os/lcd_font_asr.h

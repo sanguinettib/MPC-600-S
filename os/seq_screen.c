@@ -853,18 +853,18 @@ static int seq_question(struct os *s, struct ui *u, const struct input *in) {
             ui_wake(u, 1);
             return 1;
         }
-        lcd_fill(u, 0, KEY_ROW * CELL_H, UI_W, CELL_H, LCD_BG);
+        lcd_clear_keys(u);
         if (grow) {
             lcd_text(u, 0, KEY_ROW, "<Cancel>");
             lcd_text(u, 11, KEY_ROW, "<No>");
-            lcd_text(u, 20, KEY_ROW, "<Yes>");
+            lcd_text(u, 21, KEY_ROW, "<Yes>");
             snprintf(msg, sizeof msg, "Bars %d to %d:", bars, s->ask_bars);
             ask_line(u, 11, msg);
             ask_line(u, 12, "Duplicate sequence data?");
             ask_line(u, 13, "");
         } else {
             lcd_text(u, 0, KEY_ROW, "<No>");
-            lcd_text(u, 20, KEY_ROW, "<Yes>");
+            lcd_text(u, 21, KEY_ROW, "<Yes>");
             if (s->ask_bars + 1 == bars) snprintf(msg, sizeof msg, "Delete bar %d?", bars);
             else snprintf(msg, sizeof msg, "Delete bars %d-%d?", s->ask_bars + 1, bars);
             ask_line(u, 11, msg);
@@ -885,10 +885,10 @@ static int seq_question(struct os *s, struct ui *u, const struct input *in) {
         ui_wake(u, 1);
         return 1;
     }
-    lcd_fill(u, 0, KEY_ROW * CELL_H, UI_W, CELL_H, LCD_BG);
+    lcd_clear_keys(u);
     lcd_text(u, 0, KEY_ROW, "<Cancel>");
     lcd_text(u, 11, KEY_ROW, "<No>");
-    lcd_text(u, 20, KEY_ROW, "<Yes>");
+    lcd_text(u, 21, KEY_ROW, "<Yes>");
     ask_line(u, 11, twice ? "BPM will be doubled." : "BPM will be halved.");
     ask_line(u, 12, "Apply note-value");
     ask_line(u, 13, "compensation?");
@@ -1035,9 +1035,9 @@ static void rename_frame(struct os *s, struct ui *u, const struct input *in) {
     char one[2] = {s->rename_buf[s->rename_pos], 0};
     lcd_inverse(u, 6 + s->rename_pos, 7, one);
     if (s->rename_what == RENAME_TRACK) lcd_text(u, 0, 8, "Pads type words");
-    lcd_text(u, 0, 9, "Wheel letter -/+ move ERASE");
+    lcd_text(u, 0, 9, "Wheel ABC  -/+ move  ERASE");
     lcd_rule(u, 10, 0);
-    lcd_fill(u, LCD_X, KEY_ROW * CELL_H, UI_W - 2 * LCD_X, CELL_H, LCD_BG);
+    lcd_clear_keys(u);
     lcd_text(u, 0, KEY_ROW, "<Cancel>");
     lcd_text(u, 22, KEY_ROW, "<OK>");
 }
@@ -1090,15 +1090,29 @@ void seq_screen_frame(struct os *s, struct ui *u, const struct input *in) {
     if (in->fader_moved) { // the fader sets BPM, Chn or Pgm when the cursor is on it, else the track
         struct seq_track *t = &current(s)->track[sq->track];
         int f = in->fader;
-        switch (MAIN_FIELDS[s->cursor_play].id) {
+        int field = MAIN_FIELDS[s->cursor_play].id;
+        if (field == F_BPM || field == F_CHN || field == F_PGM) s->main_fader_caught = 0;
+        switch (field) {
         case F_BPM: *seq_tempo_ref(sq) = (300 + 2700 * f / 127) / 10 * 10; break; // whole BPM
-        default: sq->track = f * (SEQ_TRACKS - 1) / 127; break;
+        default: { // the track, once the slider reaches it: a slider at rest that shakes (pressing REC or
+            // STOP) never jumps the track to where the slider sits
+            if (s->main_fader_track != sq->track) s->main_fader_caught = 0; // moved by TR-/TR+, K1 or the wheel
+            int at = sq->track * 127 / (SEQ_TRACKS - 1), last = s->fader_last;
+            if (!s->main_fader_caught) {
+                int crossed = last >= 0 && ((last <= at && f >= at) || (last >= at && f <= at));
+                if (crossed || abs(f - at) <= 2) s->main_fader_caught = 1;
+            }
+            if (s->main_fader_caught) sq->track = f * (SEQ_TRACKS - 1) / 127;
+            s->main_fader_track = sq->track;
+            break;
+        }
         case F_CHN: t->channel = f * 16 / 127; break;
         case F_PGM:
             if (t->type != TRACK_MIDI) t->kit = f * (OS_PROGRAMS - 1) / 127;
             else t->program = f * 128 / 127;
             break;
         }
+        s->fader_last = f;
     }
 
     if (lcd_layout == LAYOUT_2000XL) {
@@ -1322,7 +1336,7 @@ void seq_program_frame(struct os *s, struct ui *u, const struct input *in) {
         lcd_text(u, 0, KEY_ROW, "<Cancel>");
     } else if (in->shift) {
         lcd_text(u, 0, KEY_ROW, "<Copy Pgm>");
-        lcd_text(u, 16, KEY_ROW, "<Clear Pgm>");
+        lcd_text(u, 15, KEY_ROW, "<Clear Pgm>");
     } else {
         lcd_text(u, 0, KEY_ROW, "<Copy>");
         lcd_text(u, 9, KEY_ROW, "<Swap>");
@@ -1395,7 +1409,7 @@ static int pad_view_ok(struct os *s) {
     return os_track_type(s) != TRACK_MIDI && !s->programs[s->program].s600;
 }
 
-// On the view last used: the pads of the program (the selected pad's bank), or the tracks (the
+// On the requested view: the pads of the program (the selected pad's bank), or the tracks (the
 // active track; coming back from one of the mixer's own pages, the strip it was on).
 void seq_mixer_open(struct os *s) {
     int back = s->screen == OS_OUTS || s->screen == OS_SENDS || s->screen == OS_RACK || s->screen == OS_INSERT || s->screen == OS_EQ;
@@ -1608,6 +1622,13 @@ static void draw_send_knob(struct os *s, struct ui *u, int b, int level, int dy)
 // A pad hit picks the pad and plays it. The slider is its Volume, the wheel its pan (the ones on
 // its sound's pages), B1 and B2 its Pad Mute and Pad Solo (Track Mute's), and with FX Routing
 // SIMPLE K1-K3 its own sends to buses A-C, on top of its track's.
+// Keep the target in the same three cells on both mixer layouts.
+static void mixer_heading(struct ui *u, int y, const char *line) {
+    lcd_fill(u, LCD_X - 1, y, 3 * CELL_W, CELL_H, LCD_FG);
+    for (int i = 0; i < 3; i++) lcd_glyph(u, LCD_X + i * CELL_W, y, line[i], LCD_BG);
+    lcd_text_y(u, 3, y, line + 3);
+}
+
 static void mixer_pads_frame(struct os *s, struct ui *u, const struct input *in) {
     struct seq *sq = &s->seq;
     int rack = s->fx_routing == ROUTE_RACK, asked = s->mixer_ask; // (asked: B1 and B3 answer it this frame, nothing else)
@@ -1634,6 +1655,9 @@ static void mixer_pads_frame(struct os *s, struct ui *u, const struct input *in)
     }
     if (s->selected / 16 != s->bank) os_select_pad(s, s->bank * 16 + s->selected % 16); // PAD BANK: the same place in the next sixteen
     int sel = s->selected;
+    // A movement delivered with a hit on another pad may have started on the old
+    // pad. Use it as the new pickup position without changing the new pad's mix.
+    int switched = sel != s->mixer_pad_seen && in->pad_hit[sel % 16] >= 0;
     if (sel != s->mixer_pad_seen) { // another pad: the slider and the knobs wait to reach its values
         s->mixer_pad_seen = sel;
         s->fader_caught = 0;
@@ -1656,7 +1680,7 @@ static void mixer_pads_frame(struct os *s, struct ui *u, const struct input *in)
     if (in->fader_moved) { // the slider is the pad's Volume, once it reaches it, so nothing jumps
         int last = s->fader_last, now = in->fader;
         s->fader_last = now;
-        int pos = pad->s ? os_knob_take(s, &s->fader_caught, last, now, pad->p.volume * 127 / 100) : -1;
+        int pos = pad->s && !switched ? os_knob_take(s, &s->fader_caught, last, now, pad->p.volume * 127 / 100) : -1;
         if (pos >= 0) pad->p.volume = pos * 100 / 127, changed = 1, vol_pos = pos;
     }
     // The wheel pans it (not while a knob or the slider is being worked: that shakes the wheel too).
@@ -1666,7 +1690,7 @@ static void mixer_pads_frame(struct os *s, struct ui *u, const struct input *in)
         if (!in->knob_moved[b]) continue;
         int last = s->knob_last[b], now = in->knob[b];
         s->knob_last[b] = now;
-        int pos = pad->s ? os_knob_take(s, &s->knob_caught[b], last, now, pad->p.send[b] * 127 / 100) : -1;
+        int pos = pad->s && !switched ? os_knob_take(s, &s->knob_caught[b], last, now, pad->p.send[b] * 127 / 100) : -1;
         if (pos >= 0) pad->p.send[b] = pos * 100 / 127, changed = 1, send_changed = b;
     }
     if (changed) os_pad_push(s, sel); // the notes it is playing follow at once
@@ -1687,7 +1711,7 @@ static void mixer_pads_frame(struct os *s, struct ui *u, const struct input *in)
     int dy = XL_DROP;
     pad_name(sel, name, sizeof name);
     snprintf(line, sizeof line, "Pad:%s %-.11s", name, pad->s ? pad->name : "(no sound)");
-    lcd_text_y(u, 0, CELL_H + dy, line);
+    mixer_heading(u, CELL_H + dy, line);
     snprintf(line, sizeof line, "Pgm:%02d", s->program + 1);
     lcd_text_y(u, 19, CELL_H + dy, line);
     for (int b = 0; rack && b < 3; b++) draw_send_knob(s, u, b, pad->s ? pad->p.send[b] : 0, dy);
@@ -1868,7 +1892,7 @@ void seq_mixer_frame(struct os *s, struct ui *u, const struct input *in) {
     // On the 2000XL layout everything under the tabs sits XL_DROP lower; DEFAULT as it was.
     int dy = XL_DROP;
     snprintf(line, sizeof line, "Trk:%c%02d %-.11s", 'A' + t / 16, t + 1, k->name);
-    lcd_text_y(u, 0, CELL_H + dy, line);
+    mixer_heading(u, CELL_H + dy, line);
     if (k->type == TRACK_MIDI) snprintf(line, sizeof line, "Pgm:%d", k->program);
     else snprintf(line, sizeof line, "Pgm:%02d", k->kit + 1);
     lcd_text_y(u, 19, CELL_H + dy, line);
@@ -1989,7 +2013,7 @@ void seq_erase_frame(struct os *s, struct ui *u, const struct input *in) {
         lcd_text(u, 0, 8, "bars and loop: as a new");
         lcd_text(u, 0, 9, "sequence.");
         lcd_text(u, 0, KEY_ROW, "<No>");
-        lcd_text(u, 20, KEY_ROW, "<Yes>");
+        lcd_text(u, 21, KEY_ROW, "<Yes>");
         lcd_rule(u, BOTTOM_ROW, 0);
         return;
     }
@@ -2245,8 +2269,8 @@ void seq_outs_pad(struct os *s, int slot) {
 
 void seq_outs_frame(struct os *s, struct ui *u, const struct input *in) {
     struct seq *sq = &s->seq;
-    if (input_down(in, IN_B1)) { // <Mixer>: its tracks from Source TRACKS, else the view last used
-        if (s->outs_by_track) s->mixer_pads = 0;
+    if (input_down(in, IN_B1)) { // <Mixer>: follow the USB source
+        s->mixer_pads = !s->outs_by_track;
         seq_mixer_open(s);
         ui_wake(u, 1);
         return;
@@ -2291,7 +2315,7 @@ void seq_outs_frame(struct os *s, struct ui *u, const struct input *in) {
     lcd_text(u, 0, 3, "USB Outs:");
     lcd_text(u, 16, 3, "Src:");
     lcd_text(u, 0, 4, s->outs_by_track ? "Trk:" : "Note:");
-    lcd_text(u, 0, 5, "=Stereo Out= ==Indiv Out===");
+    lcd_text(u, 0, 5, "=Stereo Out= ==Indiv Out==");
     if (s->outs_by_track) {
         lcd_text(u, 0, 6, "Level:");
         lcd_text(u, 0, 7, "Pan:");
@@ -2494,106 +2518,6 @@ void seq_transport(struct os *s, struct ui *u, const struct input *in) {
         } else {
             tap_tempo(s, u);
         }
-    }
-}
-
-// Shift + Pad 2 and 3: the sequence halved or doubled, asking first when notes would be lost or
-// could be copied. Shift + Pad 6 and 7: the BPM halved or doubled, asking about compensation.
-// Each shows the main page, where the question is.
-static void whole_sequence(struct os *s, struct ui *u, int pad) {
-    struct seq *sq = &s->seq;
-    if (s->screen != OS_MAIN) seq_go_main(s);
-    pthread_mutex_lock(&sq->lock);
-    struct seq_sequence *q = current(s);
-    int bars = q->bars, used = seq_used(q), tempo = q->tempo10;
-    int half = bars / 2 < 1 ? 1 : bars / 2, twice = bars * 2 > SEQ_MAX_BARS ? SEQ_MAX_BARS : bars * 2;
-    int lost = seq_events_from(q, (uint32_t)half * (uint32_t)seq_bar_ticks(q));
-    pthread_mutex_unlock(&sq->lock);
-    char msg[32];
-    switch (pad) {
-    case 1: // half the bars, keeping the first half
-        if (bars == 1) {
-            os_toast(s, u, "Sequence is 1 bar");
-        } else if (lost) {
-            s->seq_ask = SEQ_ASK_BARS, s->ask_bars = half;
-        } else {
-            os_undo_save(s, "Half Seq");
-            seq_set_bars(sq, sq->current, half, 0);
-            snprintf(msg, sizeof msg, "Bars: %d", half);
-            os_toast(s, u, msg);
-        }
-        break;
-    case 2: // twice the bars
-        if (twice == bars) {
-            os_toast(s, u, "Sequence at its longest");
-        } else if (used) {
-            s->seq_ask = SEQ_ASK_BARS, s->ask_bars = twice;
-        } else {
-            os_undo_save(s, "Double Seq");
-            seq_set_bars(sq, sq->current, twice, 0);
-            snprintf(msg, sizeof msg, "Bars: %d", twice);
-            os_toast(s, u, msg);
-        }
-        break;
-    case 5: // half speed
-        if (tempo / 2 < 300) os_toast(s, u, "BPM would be below 30");
-        else s->seq_ask = SEQ_ASK_BPM_HALF;
-        break;
-    case 6: // double speed
-        if (tempo * 2 > 3000) os_toast(s, u, "BPM would be above 300");
-        else s->seq_ask = SEQ_ASK_BPM_DOUBLE;
-        break;
-    }
-    ui_wake(u, 1);
-}
-
-int seq_shift_pad(struct os *s, struct ui *u, int pad) {
-    struct seq *sq = &s->seq;
-    switch (pad) {
-    case 1: case 2: case 5: case 6:
-        whole_sequence(s, u, pad);
-        return 1;
-    case 3: {
-        pthread_mutex_lock(&sq->lock);
-        sq->count_in = !sq->count_in;
-        int on = sq->count_in;
-        pthread_mutex_unlock(&sq->lock);
-        os_toast(s, u, on ? "Count-In: Enabled" : "Count-In: Disabled");
-        return 1;
-    }
-    case 9: {
-        pthread_mutex_lock(&sq->lock);
-        if (sq->tc != TC_OFF) {
-            s->tc_last = sq->tc;
-            sq->tc = TC_OFF;
-        } else {
-            sq->tc = s->tc_last;
-        }
-        int off = sq->tc == TC_OFF;
-        pthread_mutex_unlock(&sq->lock);
-        os_toast(s, u, off ? "Timing Correct: Off" : "Timing Correct: On");
-        return 1;
-    }
-    case 8: // the mixer, on the view last used; pressed again: its pads, its tracks, USB Indiv Out, in turn
-        if (s->screen == OS_MIXER && s->mixer_padview) {
-            s->mixer_pads = 0;
-            seq_mixer_open(s);
-            os_toast(s, u, "Mixer: Tracks");
-        } else if (s->screen == OS_MIXER) {
-            seq_outs_open(s);
-        } else {
-            int again = s->screen == OS_OUTS;
-            if (again) s->mixer_pads = 1;
-            seq_mixer_open(s);
-            if (again && s->mixer_padview) os_toast(s, u, "Mixer: Pads");
-        }
-        return 1;
-    case 13:
-        if (s->screen == OS_TC) s->cursor_tc = 0; // pressed again: the first field
-        else seq_tc_open(s);
-        return 1;
-    default:
-        return 0;
     }
 }
 

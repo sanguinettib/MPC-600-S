@@ -79,8 +79,10 @@ exit "$code"
 EOF
 chmod 755 "/run/$name-start.sh"
 
-# From a boot menu: run here and now (its pid file, or its hand-off unit, says so).
-if [ -f /run/mpc-boot-thingy.pid ] || grep -q 'mpc-boot-autorun\.service' /proc/self/cgroup 2>/dev/null; then
+# From a boot menu: run here and now (its pid file, its hand-off unit, or SampleBoot's
+# SAMPLE_BASE_ASKED says so). Without this the 45 s wait for ac50 below runs under a menu
+# that has already stopped it.
+if [ -f /run/mpc-boot-thingy.pid ] || [ -n "${SAMPLE_BASE_ASKED:-}" ] || grep -q 'mpc-boot-autorun\.service' /proc/self/cgroup 2>/dev/null; then
     exec /bin/sh "/run/$name-start.sh" "$here" "$name" menu
 fi
 

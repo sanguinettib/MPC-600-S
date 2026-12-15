@@ -107,7 +107,8 @@ int snd_save(const char *path, const struct sample *s, const struct snd_info *in
     int rate = s->rate > 0 && s->rate <= 65535 ? s->rate : 44100;
     h[40] = rate & 255, h[41] = rate >> 8;
     if (m3000) h[34] = 0xd0, h[35] = 0x07, h[36] = 1, h[37] = 0; // as an MPC 3000 writes them
-    FILE *f = fopen(path, "wb");
+    struct save_file file;
+    FILE *f = save_open(&file, path);
     if (!f) return -1;
     int head = m3000 ? SND_HEADER_3000 : SND_HEADER;
     int ok = fwrite(h, 1, (size_t)head, f) == (size_t)head;
@@ -118,11 +119,10 @@ int snd_save(const char *path, const struct sample *s, const struct snd_info *in
             float v = s->data[(int64_t)i * s->channels + (c < s->channels ? c : 0)] * 32768.0f;
             int x = v >= 32767.0f ? 32767 : v <= -32768.0f ? -32768 : (int)(v < 0 ? v - 0.5f : v + 0.5f);
             buf[n++] = x & 255, buf[n++] = (x >> 8) & 255;
-            if (n == sizeof buf) ok = fwrite(buf, 1, n, f) == n, save_progress_wrote(f, (long)n, 0), n = 0;
+            if (n == sizeof buf) ok = fwrite(buf, 1, n, f) == n && save_progress_wrote(f, (long)n, 0), n = 0;
         }
-        if (ok && n) ok = fwrite(buf, 1, n, f) == n, save_progress_wrote(f, (long)n, 0);
+        if (ok && n) ok = fwrite(buf, 1, n, f) == n && save_progress_wrote(f, (long)n, 0);
     }
-    if (ok) save_progress_wrote(f, 0, 1);
-    if (fclose(f) != 0) ok = 0;
-    return ok ? 0 : -1;
+    if (ok) ok = save_progress_wrote(f, 0, 1);
+    return save_close(&file, ok);
 }

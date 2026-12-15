@@ -23,6 +23,8 @@ void lcd_backlight(struct ui *u); // after the screen is cleared: the ASR module
 #define CELL_H 16
 #define LCD_COLS 26
 #define KEY_ROW 0 // directly under the physical B1, B2, B3
+#define XL_TAB_H (CELL_H + 4)
+void lcd_clear_keys(struct ui *u);
 #define TITLE_ROW 2 // row 1 stays blank under the function keys
 #define BOTTOM_ROW 14
 

@@ -398,8 +398,8 @@ void padnotes_frame(struct os *s, struct ui *u, const struct input *in) {
 
     char line[LCD_COLS + 8], name[8];
     lcd_text(u, 0, KEY_ROW, "<Back>");
-    if (s->note_learn) lcd_inverse(u, 9, KEY_ROW, "<Learn>");
-    else lcd_text(u, 9, KEY_ROW, "<Learn>");
+    if (s->note_learn) lcd_inverse(u, 8, KEY_ROW, "<Learn>");
+    else lcd_text(u, 8, KEY_ROW, "<Learn>");
     lcd_text(u, 16, KEY_ROW, "<Template>");
     snprintf(line, sizeof line, "Pad Notes  Bank %c", 'A' + s->bank);
     lcd_rule(u, TITLE_ROW, line);

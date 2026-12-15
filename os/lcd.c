@@ -138,6 +138,9 @@ void lcd_glyph(struct ui *u, int x0, int y0, char c, uint32_t color) {
     const unsigned char *a = lcd_look == LOOK_ASR ? asr_rows(c) : 0;
     int hit = 0;
     if (a) { // the module's 8 x 16 cell, its pixels one for one: the glyph's rows 1-14 over the MPC letter's 14
+        // The ASR Q uses the last scanline. Fit its tail inside the 15-pixel XL
+        // row so the next highlight cannot overwrite it.
+        if (rows_pitch == 15 && a[15] && !a[0]) y0--;
         for (int y = 0; y < 16; y++)
             for (int x = 0; x < 8; x++)
                 if (a[y] >> x & 1) hit |= lcd_ink_check && inked(u, x0 + 1 + x, y0 - 1 + y, color), lcd_fill(u, x0 + 1 + x, y0 - 1 + y, 1, 1, color);
@@ -163,6 +166,12 @@ void lcd_small_text(struct ui *u, int x0, int y0, const char *s, uint32_t color)
     }
 }
 
+#define XL_KEY_Y ((XL_TAB_H - 14) / 2)
+
+void lcd_clear_keys(struct ui *u) {
+    lcd_fill(u, 0, 0, UI_W, lcd_layout == LAYOUT_2000XL ? XL_TAB_H : CELL_H, LCD_BG);
+}
+
 void lcd_text(struct ui *u, int col, int row, const char *s) {
     size_t n = strlen(s);
     // The MPC2000XL layout: a function key's <Name> is a tab, as on its F keys.
@@ -172,7 +181,9 @@ void lcd_text(struct ui *u, int col, int row, const char *s) {
         lcd_tab(u, col, (int)n, label, 0);
         return;
     }
-    for (; *s && col < LCD_COLS; s++, col++) lcd_char(u, col, row, *s, LCD_FG);
+    // Directional labels (<<Page, Page>>) share the tab lettering baseline.
+    int y = lcd_layout == LAYOUT_2000XL && row == KEY_ROW ? XL_KEY_Y : lcd_row_y(row);
+    lcd_text_y(u, col, y, s);
 }
 
 void lcd_box(struct ui *u, int x, int y, int w, int h) {
@@ -192,9 +203,9 @@ void lcd_tab(struct ui *u, int col, int n, const char *label, int filled) {
     if (len > n) len = n;
     int tx = LCD_X + col * CELL_W + (n - len) * CELL_W / 2;
     // Into the blank row under the keys, so the frame clears the letters.
-    if (filled) lcd_fill(u, x, 0, w, CELL_H + 4, LCD_FG);
-    else lcd_box(u, x, 0, w, CELL_H + 4);
-    for (int i = 0; i < len; i++) lcd_glyph(u, tx + i * CELL_W, 3, label[i], filled ? LCD_BG : LCD_FG);
+    if (filled) lcd_fill(u, x, 0, w, XL_TAB_H, LCD_FG);
+    else lcd_box(u, x, 0, w, XL_TAB_H);
+    for (int i = 0; i < len; i++) lcd_glyph(u, tx + i * CELL_W, XL_KEY_Y, label[i], filled ? LCD_BG : LCD_FG);
 }
 
 void lcd_inverse(struct ui *u, int col, int row, const char *s) {

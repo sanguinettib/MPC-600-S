@@ -76,6 +76,7 @@ struct input_dev {
     // the same way; back the other way, CTL_DEAD again. At rest again after CTL_REST_MS.
     int ctl_out[5], ctl_out_known[5], ctl_dir[5];
     long long ctl_move_ms[5];
+    int play_during_adjust; // use normal pad sensitivity while mixing sounds
     long long knob_ms;     // the last knob or slider move taken: the cursor's buttons close after are the panel shaking
     unsigned flicker;      // readings of a control at rest, passed over
 };
@@ -102,6 +103,7 @@ struct ui {
     unsigned char button_level[IN_N]; // 0 off, 1 dim, 2 bright
     int64_t now_ms;                 // the time; tests set it, 0 reads the clock
     int wake_ms;                    // another frame in this long, even with no input; 0 none
+    int play_during_adjust;         // pads can be played while moving the slider or knobs
     int quit;                       // stop after this frame
 };
 

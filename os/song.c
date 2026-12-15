@@ -132,8 +132,8 @@ void song_frame(struct os *s, struct ui *u, const struct input *in) {
         lcd_text(u, 0, KEY_ROW, "<Cancel>");
         lcd_text(u, 17, KEY_ROW, "<Convert>");
     } else {
-        lcd_text(u, 0, KEY_ROW, "<Delete>");
-        lcd_text(u, 9, KEY_ROW, real->held & (1u << IN_SHIFT) ? "<Rename>" : "<Insert>");
+        lcd_text(u, 0, KEY_ROW, "<Del>");
+        lcd_text(u, 8, KEY_ROW, real->held & (1u << IN_SHIFT) ? "<Rename>" : "<Insert>");
         lcd_text(u, 17, KEY_ROW, "<Convert>");
     }
     char title[32];

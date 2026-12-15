@@ -18,8 +18,8 @@ enum { RENAME_NONE, RENAME_SEQ, RENAME_TRACK, RENAME_PROGRAM, RENAME_SOUND, RENA
 enum { PADTPL_DEFAULT, PADTPL_CHROMATIC, PADTPL_SCALE, PADTPL_KINDS }; // Pad Notes templates
 enum { INPUT_LINE, INPUT_MIC, INPUT_USB, INPUT_INST, INPUT_SOURCES }; // where sampling and Input Effects take their audio
 // (INST, a guitar or bass in the left input, mono through the instrument stage, added last: saved numbers stay)
-#define OS_NUMBER "2.2A"
-#define OS_VERSION "LA Version " OS_NUMBER " (12/11/26)" // 26 columns: a four-digit year will not fit
+#define OS_NUMBER "2.2J"
+#define OS_VERSION "LA Version " OS_NUMBER " (12/14/26)" // 26 columns: a four-digit year will not fit
 #define OS_TITLE_MS 7500
 
 #define OS_POWER_FORCE_MS 15000 // if an orderly shutdown has not finished by then, cut the power
@@ -35,7 +35,8 @@ enum { DISK_PROJECT, DISK_PROGRAM, DISK_SAMPLE, DISK_SETTINGS, DISK_AUTOLOAD, DI
                                                        // an MPC .ALL/.SEQ, an MPC .PGM, an MPC .PRJ
        DISK_SEQUENCE, DISK_SONG,
        DISK_MIX_SEQ, DISK_MIX_SONG, DISK_TYPES }; // the last four: EXPORT's; the mixdowns write only the stereo mix
-#define DISK_FILES_MAX 200
+#define DISK_FILENAME 256 // complete directory entry including extension and terminator
+#define DISK_FILES_MAX 2048 // entries in one LOAD folder (a big sample folder: hundreds)
 enum { BUTTON_RED, BUTTON_WHITE, BUTTON_PINK, BUTTON_OFF, BUTTON_LIGHTS };
 // Knob Mode (Additional Settings): how K1-K3 and the slider take over a value.
 enum { KNOB_CATCH, KNOB_JUMP, KNOB_SCALE, KNOB_MODES };
@@ -100,7 +101,7 @@ struct midi_settings {
     int foot_pol;        // FPOL_*
 };
 enum { ZONE_PAD, ZONE_REGIONS, ZONE_TRANSIENT, ZONE_MODES };
-enum { ZP_SETUP, ZP_WAIT, ZP_PLAY, ZP_ASSIGN };
+enum { ZP_SETUP, ZP_WAIT, ZP_PLAY, ZP_ASSIGN, ZP_EDIT }; // ZP_EDIT: the zones' starts moved, zones put in or taken out, before assigning
 #define ZONES_MAX 128
 #define OS_UNDO_STEPS 2
 struct snapshot;
@@ -324,6 +325,7 @@ struct os {
     int64_t title_until;
     char toast[48];
     int64_t toast_until;
+    int toast_question; // prompt active when the message was raised
     float meter_l, meter_r;
     _Atomic float main_gain;
     int main_known; // the main volume's knob reported (the panel's hello reply, or a turn)
@@ -338,6 +340,19 @@ struct os {
     struct sample *preview;
     int preview_on;
     int64_t preview_at; // when to play the highlighted file, or 0
+    // LOAD's files, heard before they are loaded (preview_on is Sample Select's too): a sound, or a
+    // kit's first pad, and then the pads play the kit, each pad's sound read when it is first hit.
+    char lp_key[800];       // what is highlighted: its folder, type and name; "" not on the files
+    int64_t lp_at;          // when to play it, or 0
+    struct sample *lp_s;    // playing
+    int lp_off;             // preview was off, the last time looked
+    int lp_loaded;          // it has been loaded: the pads are the program's again
+    int lp_kit;             // the pads play the highlighted kit
+    struct {
+        int pad;            // the kit's pad here, or -1
+        struct sample *s;   // NULL: it has no sound there
+        struct pad_params p;
+    } lp_pad[16];
     void (*audio_poll)(void); // follows the headphone and line out jacks
     int64_t audio_poll_at;
     int (*power_pressed)(void); // NULL when no power key was found
@@ -386,6 +401,10 @@ struct os {
     int32_t zone_start[ZONES_MAX];          // where each zone starts; each ends where the next starts
     int zone_count, zone_cur, cursor_zones, zone_return;
     long long zone_clock0;                  // the engine clock when the sound started playing through
+    int32_t zone_end_last;                  // where the last zone ends (K2 on Edit Zones), or 0: the sound's end
+    int zone_zoom;                          // Edit Zones' waveform zoom (SHIFT+B1 in, SHIFT+B2 out), 0 the whole sound
+    int zone_knob_zone;                     // Edit Zones: the zone K1 and K2 last caught on
+    int zone_aud;                           // the zone a pad is playing on the prompt or Edit Zones, or -1
     int zone_dest, zone_mgrp;               // the assign prompt: 0 a new program, else 1 + an empty bank; mute group
     struct snapshot *undo[OS_UNDO_STEPS], *redo[OS_UNDO_STEPS]; // oldest first
     int nundo, nredo;
@@ -423,6 +442,7 @@ struct os {
     int repeat_pad[16]; // pads held while Note Repeat plays them
     int fader_last, fader_caught;
     int knob_at[3], fader_at; // 1 + where each knob and the slider was last seen, by any page (0: not yet)
+    int main_fader_caught, main_fader_track; // the main page's slider on Trk: it takes the track once it reaches it
     int ext_fader;       // the slider's position from MIDI IN (Fader CC) + 1, for the next frame; 0 none
     int do_op;           // the Trim page's selected <Do> action
     int cursor_loop;     // the Loop screen's field: 0 Loop on/off, 1 Loop St, 2 Loop End, 3 Do
@@ -532,16 +552,19 @@ struct os {
     char disk_name[40];
     struct disk_job *disk_job;    // an export running in the background, or NULL
     struct seq_import *imp;       // a MIDI or MPC file read, its tracks being chosen; or NULL
-    char disk_files[DISK_FILES_MAX][64];
+    char disk_files[DISK_FILES_MAX][DISK_FILENAME];
     unsigned char disk_isdir[DISK_FILES_MAX]; // each entry: 0 a saved item, 1 a folder, 2 ".." (up a folder)
     signed char disk_ftype[DISK_FILES_MAX];   // LOAD: what each entry loads as (a DISK_ type), -1 not one the MPC reads
+    int disk_hold; // the load waits a frame: "Working..." drawn first (Sample Select's, which drew nothing)
+    int disk_from_select; // LOAD opened by Sample Select's <Load>: back there once the load is done or cancelled
     char disk_load_at[512]; // the folder last loaded from (or browsed to, loading): every type's loads open there
     char disk_at[512];    // the folder browsed to, anywhere on the card; "" for the type's own: where saves go and loads come from
     int disk_newdir;      // naming a new folder (the name field holds its name)
     char disk_keep[40];   // the item's name, kept while a folder is named
     char disk_last[DISK_TYPES][512]; // each type's folder when last used, until power-off ("": its own)
-    char disk_last_item[DISK_TYPES][40]; // and the item last loaded or saved there, to start on
+    char disk_last_item[DISK_TYPES][DISK_FILENAME]; // and the item last loaded or saved there, to start on
     char disk_last_saved[DISK_TYPES][40]; // the name each type was last saved under this session: the next save's name
+    int missing_sounds; // unavailable WAV files in the last native program or project
     int mpc_missing; // the last MPC program's samples with no WAV found
     struct { int id, key, channel, note; int64_t until; } aud[16]; // Step Edit's auditions, to be released
     int led_style; // which colours of the two-colour button LEDs light: 0 both, 1 A, 2 B
@@ -593,6 +616,8 @@ void os_pad_step_sound(struct os *s, int slot, int d); // d places on through os
 int os_pad_step_free(struct os *s, int slot, int d); // the same through the sounds no pad plays; 0: none
 // The wheel on a page of fields. Pushed, it moves the cursor (SHIFT + push: back). Turned, it changes the
 // value; with SHIFT held it moves the cursor instead (Wheel Turn FIELD swaps the two).
+void os_open_trim(struct os *s);
+void os_shift_pad(struct os *s, struct ui *u, int pad);
 int os_wheel_moves(const struct os *s, const struct input *in);       // the cursor's steps this frame (+ on, - back)
 int os_wheel_value(const struct os *s, const struct input *in);       // the wheel's steps for the value (0 when it moves)
 int os_cursor_step(const struct os *s, const struct input *in, int cursor, int n); // the cursor moved, among n fields
@@ -705,10 +730,18 @@ void disk_open(struct os *s, int mode, int type);
 void usbmode_open(struct os *s, struct ui *u); // USB DATA MODE (usbmode.c)
 void usbmode_frame(struct ui *u, struct os *s, const struct input *in);
 void disk_frame(struct os *s, struct ui *u, const struct input *in);
+// The file highlighted in LOAD's list: its DISK_ type, or -1 (a folder, or not on the list). key: what
+// it is, to tell when it changes ("" not on the list). path, if given: where it is.
+int disk_highlighted(const struct os *s, char *key, size_t kn, char *path, size_t pn);
+int disk_load_file(struct os *s, const char *dir, const char *name); // Sample Select: any file, as LOAD loads it
+struct snd_info;
+void disk_snd_to_pad(struct pad_params *p, const struct sample *x, const struct snd_info *in);
+void os_load_preview_done(struct os *s); // the highlighted file is being loaded: its preview ends
+void os_default_params(struct pad_params *p, int32_t frames); // a newly loaded sound's
 int disk_naming(const struct os *s); // the Save/Load name field is being set
 // ERASE while naming: the letter at the cursor (past the name's end, the one before it); all, the whole name.
 void os_name_erase(char *name, int *pos, int all);
-void disk_autoload(struct os *s); // power-on: the autoload project, if one was saved
+int disk_autoload(struct os *s); // power-on: the autoload project, if one was saved
 void disk_install_waves(struct os *s); // power-on: the S600 waveforms into MPC600S/s600, any missing
 int disk_project_save(struct os *s, const char *dir);
 int disk_project_load(struct os *s, const char *dir);
@@ -728,6 +761,9 @@ int disk_find_sound(const char *dir, const char *name, char *out, size_t n); // 
 // s->mpc_missing: the layers whose WAVs were not found.
 enum { XPM_LOUDEST = 0, XPM_MIX = 9 };
 int disk_xpm_program_load(struct os *s, int program, const char *path, int which, int *layers, int *mixed);
+// One pad of it, to hear before loading: its sound (the caller's) and settings. pad -1: the first that
+// has one. Returns the pad; -1 not an XPM, -2 not a drum program, -3 no sound there.
+int disk_xpm_pad_load(const char *path, int pad, int which, struct sample **out, struct pad_params *p);
 // `program` as one, into folder `dir` (made if not there): NAME.xpm and a 24-bit WAV for each sound.
 // 0, or -1; *sounds: the WAVs written.
 int disk_xpm_program_save(struct os *s, int program, const char *dir, const char *name, int *sounds);
@@ -780,6 +816,9 @@ void sends_open(struct os *s);
 // Insert effects (SHIFT + B3 on FX Sends): the selected channel's chain, from the eight slots.
 void inserts_open(struct os *s);
 void inserts_frame(struct os *s, struct ui *u, const struct input *in);
+void inserts_route(struct engine *engine, struct fx_inserts *ins);
+void os_export_pads(const struct os *s, struct engine *e);
+int export_render(struct os *s, struct seq *source, int song, int which, int track, int mono, const char *path, atomic_long *frames);
 void inserts_push(struct os *s);
 void fx_insert_hook(void *ctx, struct engine *e, int track, float *buf, int frames);                        // the tracks with inserts, to the engine
 void inserts_save_line(const struct os *s, char *b, size_t n);
@@ -827,6 +866,8 @@ void infx_pad_pressed(struct os *s, int slot); // PAD: a pad pressed on the page
 // An effects chain to a file and back: track 0 the input chain (INPUT, or PAD when that is in
 // use), track 1 the Track/Mixer chain (its nine send effects), whichever the page is on.
 int infx_chain_save(struct os *s, const char *path, int track);
+enum { FX_CHAIN_CLASSIC_ONLY = -2 };
+// Returns number of skipped effects on success, negative on failure.
 int infx_chain_load(struct os *s, const char *path, int track);
 void fx_engine_hook(void *ctx, struct engine *e, float *out, int frames); // Track FX and Pad FX, for an engine
 void infx_load_preset(struct os *s, int i);
@@ -861,7 +902,8 @@ int os_save_settings(const struct os *s);
 void zones_defaults(struct os *s);
 void zones_open(struct os *s);
 void zones_frame(struct os *s, struct ui *u, const struct input *in);
-int zones_pad(struct os *s, struct ui *u, int slot); // 1 when the hit marked a zone or started the sound
+int zones_pad(struct os *s, struct ui *u, int slot);
+void os_column_peaks(const struct sample *sm, int64_t a, int64_t b, int *lo, int *hi); // frames [a, b): one waveform column
 
 // The S600 screen and 16 Levels, in s600.c.
 void s600_defaults(struct s600_params *q);

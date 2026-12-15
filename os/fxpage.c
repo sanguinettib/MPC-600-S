@@ -738,7 +738,8 @@ void infx_load_line(struct os *s, const char *line) {
     } else {
         return;
     }
-    for (int i = 0; i < FX_SLOTS; i++) // a second reverb or delay where the rule holds
+    if (s->fx_routing == ROUTE_RACK) infx_routing_changed(s);
+    else for (int i = 0; i < FX_SLOTS; i++) // a second reverb or delay where the rule holds
         if (blocked(s, i, atomic_load(&s->fx.type[i]))) slot_set(s, i, FX_OFF, 0);
     atomic_store(&s->fx.input, infx_input_of(s));
 }
@@ -1099,47 +1100,65 @@ int infx_chain_save(struct os *s, const char *path, int track) {
     FILE *f = fopen(path, "w");
     if (!f) return -1;
     const struct fx_config *c = &s->fx_cfg[chain_mode(s, track)];
-    fprintf(f, "mpc600s fx chain 1\n%d\n", c->kind);
-    for (int i = 0; i < FX_SLOTS; i++) fprintf(f, "%d %d %d %d\n", c->type[i], c->p[i][0], c->p[i][1], c->p[i][2]);
-    return fclose(f) == 0 ? 0 : -1;
+    fprintf(f, "mpc600s fx chain 2\n%d\n", c->kind);
+    for (int i = 0; i < FX_SLOTS; i++) {
+        int type = c->type[i], n = fx_param_count(type);
+        fprintf(f, "%d %d", type, n);
+        for (int k = 0; k < n; k++) fprintf(f, " %d", fx_param_clamp(type, k, c->p[i][k]));
+        fputc('\n', f);
+    }
+    int ok = !ferror(f);
+    return fclose(f) == 0 && ok ? 0 : -1;
 }
 
-// Into its chain, marked edited (it is no preset any more): the one in use straight away, or the
-// other kept for when its mode is chosen.
+// Stage the whole chain before changing either the saved mode or the live controls.
 int infx_chain_load(struct os *s, const char *path, int track) {
+    int rack = s->fx_routing == ROUTE_RACK;
+    if (rack && track) return FX_CHAIN_CLASSIC_ONLY;
+    int mode = rack ? FXM_INPUT : chain_mode(s, track);
     FILE *f = fopen(path, "r");
     if (!f) return -1;
-    char head[64];
-    int kind, ok = fgets(head, sizeof head, f) && strncmp(head, "mpc600s fx chain", 16) == 0 && fscanf(f, "%d", &kind) == 1;
-    int type[FX_SLOTS], p[FX_SLOTS][3];
-    for (int i = 0; ok && i < FX_SLOTS; i++) ok = fscanf(f, "%d %d %d %d", &type[i], &p[i][0], &p[i][1], &p[i][2]) == 4;
-    fclose(f);
-    if (!ok) return -1;
-    int mode = chain_mode(s, track);
-    if (mode != s->infx_mode) { // not the one in use: into its keeping
-        struct fx_config *c = &s->fx_cfg[mode];
-        int reverb = 0, delay = 0;
-        for (int i = 0; i < FX_SLOTS; i++) {
-            int ty = fx_known(type[i]) ? type[i] : FX_OFF, cat = ty ? fx_cat_of(ty) : -1;
-            if (mode != FXM_TRACK && ((cat == FXC_REVERB && reverb++) || (cat == FXC_DELAY && delay++))) ty = FX_OFF;
-            c->type[i] = ty;
-            for (int k = 0; k < 3; k++) c->p[i][k] = clamp(p[i][k], 0, 127);
-        }
-        c->kind = clamp(kind, 0, T_COUNT - 1), c->preset = first_of_kind(c->kind), c->edited = 1;
-        return 0;
-    }
+    struct fx_config next = {0};
+    int version, kind, skipped = 0, reverb = 0, delay = 0;
+    if (fscanf(f, "mpc600s fx chain %d%d", &version, &kind) != 2 || (version != 1 && version != 2)) goto invalid;
     for (int i = 0; i < FX_SLOTS; i++) {
-        int pp[3] = {clamp(p[i][0], 0, 127), clamp(p[i][1], 0, 127), clamp(p[i][2], 0, 127)};
-        slot_set(s, i, fx_known(type[i]) ? type[i] : FX_OFF, pp);
+        int type, n = 3, p[FX_PARAMS];
+        if (fscanf(f, "%d", &type) != 1) goto invalid;
+        if (version == 2 && (fscanf(f, "%d", &n) != 1 || n < 0 || n > FX_PARAMS ||
+            ((fx_known(type) || type == FX_OFF) && n != fx_param_count(type)))) goto invalid;
+        for (int k = 0; k < n; k++)
+            if (fscanf(f, "%d", &p[k]) != 1) goto invalid;
+        if (type == FX_OFF) continue;
+        if (!fx_known(type) || (rack && i >= FXE_INPUTS)) {
+            skipped++;
+            continue;
+        }
+        if (!rack && mode != FXM_TRACK) {
+            int cat = fx_cat_classic(type);
+            if ((cat == FXC_REVERB && reverb++) || (cat == FXC_DELAY && delay++)) {
+                skipped++;
+                continue;
+            }
+        }
+        next.type[i] = type;
+        for (int k = 0; k < fx_param_count(type); k++)
+            next.p[i][k] = k < n ? fx_param_clamp(type, k, p[k]) : fx_param_default(type, k);
     }
-    for (int i = 0; i < FX_SLOTS; i++) // the rule where it holds
-        if (blocked(s, i, atomic_load(&s->fx.type[i]))) slot_set(s, i, FX_OFF, 0);
-    s->infx_kind = clamp(kind, 0, T_COUNT - 1);
-    s->infx_preset = first_of_kind(s->infx_kind);
-    s->infx_edited = 1;
-    atomic_store(&s->fx.on, 1);
-    keep_config(s);
-    return 0;
+    fclose(f);
+    next.kind = clamp(kind, 0, T_COUNT - 1);
+    next.preset = first_of_kind(next.kind);
+    next.edited = 1;
+    if (rack && s->infx_mode != FXM_INPUT) infx_routing_changed(s);
+    s->fx_cfg[mode] = next;
+    if (mode == s->infx_mode) {
+        use_config(s, mode);
+        atomic_store(&s->fx.on, 1);
+        knobs_free(s);
+    }
+    return skipped;
+invalid:
+    fclose(f);
+    return -1;
 }
 
 // ---- Insert effects ----
@@ -1171,14 +1190,18 @@ static int chain_of(const struct os *s, int track, int *out) {
     return n;
 }
 
-void inserts_push(struct os *s) {
+void inserts_route(struct engine *engine, struct fx_inserts *ins) {
     int tracks[ENGINE_INSERTS] = {0}, n = 0;
     for (int i = 0; i < FX_INSERTS; i++) {
-        int t = atomic_load(&s->ins.track[i]), seen = 0;
+        int t = atomic_load(&ins->track[i]), seen = 0;
         for (int k = 0; k < n; k++) seen |= tracks[k] == t;
         if (t && !seen && n < ENGINE_INSERTS) tracks[n++] = t;
     }
-    engine_set_inserts(s->engine, tracks);
+    engine_set_inserts(engine, tracks);
+}
+
+void inserts_push(struct os *s) {
+    inserts_route(s->engine, &s->ins);
 }
 
 void inserts_open(struct os *s) {
@@ -1392,12 +1415,11 @@ void inserts_save_line(const struct os *s, char *b, size_t n) {
 
 void inserts_load_line(struct os *s, const char *line) {
     for (int i = 0; i < FX_INSERTS; i++) atomic_store(&s->ins.track[i], 0), atomic_store(&s->ins.type[i], FX_OFF);
-    int i = 0, used = 0;
+    int i = 0;
     const char *p = line;
     while (p && *p && i < FX_INSERTS) {
         int t, pos, type, a, b2, c;
-        if (sscanf(p, "%d,%d,%d,%d,%d,%d", &t, &pos, &type, &a, &b2, &c) == 6 && ((t > 0 && t <= SEQ_TRACKS) || (t >= ENGINE_INS_PAD && t < ENGINE_INS_PAD + ENGINE_PADS)) && fx_known(type) &&
-            used + fx_insert_weight(type) <= FX_INSERT_SLOTS) {
+        if (sscanf(p, "%d,%d,%d,%d,%d,%d", &t, &pos, &type, &a, &b2, &c) == 6 && ((t > 0 && t <= SEQ_TRACKS) || (t >= ENGINE_INS_PAD && t < ENGINE_INS_PAD + ENGINE_PADS)) && fx_known(type)) {
             atomic_store(&s->ins.track[i], t), atomic_store(&s->ins.pos[i], clampi_ins(pos, 0, FX_INSERTS - 1));
             s->ins_by_pad = t >= ENGINE_INS_PAD; // the rows say which
             atomic_store(&s->ins.type[i], type);
@@ -1412,7 +1434,7 @@ void inserts_load_line(struct os *s, const char *line) {
             }
             for (int k = 0; k < FX_PARAMS; k++)
                 atomic_store(&s->ins.p[i][k], k < nq && k < fx_param_count(type) ? fx_param_clamp(type, k, q[k]) : fx_param_default(type, k));
-            used += fx_insert_weight(type), i++;
+            i++;
         }
         p = strchr(p, ';');
         if (p) p++;
@@ -1631,7 +1653,7 @@ static const char *row_name(int view, int i, char *b, size_t n) {
 static void draw_ask(struct os *s, struct ui *u, int view, int r) {
     char what[24], v[48];
     lcd_text(u, 0, KEY_ROW, "<No>");
-    lcd_text(u, 19, KEY_ROW, "<Yes>");
+    lcd_text(u, 21, KEY_ROW, "<Yes>");
     view_tabs(u, view, 0);
     const char *L[4] = {0, 0, 0, 0};
     char q[32];
@@ -1689,7 +1711,7 @@ static void effects_frame(struct os *s, struct ui *u, const struct input *in) {
     if (!in->shift && input_down(in, IN_B1) && atomic_load(row_type(s, view, r)) > FX_OFF) s->fxe_ask = FXE_ASK_CLEAR; // <CLEAR>, once asked
     else if (!in->shift && input_down(in, IN_B1) && view == EV_INSERT && atomic_load(&s->ins.track[r])) s->fxe_ask = FXE_ASK_CLEAR;
     if (!in->shift && input_down(in, IN_B3) && view == EV_TRACK) { // <MIXER>: K1-K3 on the buses
-        s->mixer_pads = 0; // the track mixer: the buses' sends by track
+        s->mixer_pads = 1; // drum programs send each pad to the buses
         seq_mixer_open(s);
         s->mixer_eq = 0;
         ui_wake(u, 1);

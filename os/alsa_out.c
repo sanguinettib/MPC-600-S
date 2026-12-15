@@ -1,4 +1,5 @@
 #include "alsa_out.h"
+#include "usb_pcm.h"
 #include "fx.h"
 #include "os.h"
 #include <errno.h>
@@ -216,10 +217,7 @@ static int read_input(int32_t *raw, float *in) {
 #define RD_TAPS 16
 #define RD_PHASES 256
 static float rd_tab[RD_PHASES + 1][RD_TAPS];
-static void rd_init(void) {
-    static int done;
-    if (done) return;
-    done = 1;
+static void rd_build_table(void) {
     for (int p = 0; p <= RD_PHASES; p++) {
         double fr = (double)p / RD_PHASES, sum = 0;
         for (int k = 0; k < RD_TAPS; k++) {
@@ -231,9 +229,14 @@ static void rd_init(void) {
         for (int k = 0; k < RD_TAPS; k++) rd_tab[p][k] /= (float)sum;
     }
 }
+static void rd_init(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, rd_build_table);
+}
+
 // The stereo frame at pos (frames all told) of a ring of USB_RING frames.
 static void rd_frame(const float *ring, double pos, float *l, float *r) {
-    unsigned a = (unsigned)pos;
+    unsigned a = usb_frame_index(pos);
     double pf = (pos - floor(pos)) * RD_PHASES;
     int pi = (int)pf;
     float u = (float)(pf - pi), sl = 0, sr = 0;
@@ -256,7 +259,7 @@ static struct {
     int fd, format, bytes;
     pthread_t thread;
     float ring[USB_RING * 2];
-    atomic_uint written; // frames written, all told
+    _Atomic uint64_t written; // frames written, all told
     double read;         // where the audio thread reads, in frames all told
     int waiting;         // audio thread: starved, and silent until the ring is back at the fill
     double ratio;        // how far it moves for each output frame
@@ -302,8 +305,7 @@ int alsa_out_usb_in_stats(struct usb_in_stats *st) {
 // A stream on the USB audio gadget: each of its cards (UAC2Gadget, and UAC2Gadget_1 when the
 // individual outs are on), the first that takes `channels` in one of the formats. *bytes: the
 // sample size taken. The stock stereo function and the outs' 8-channel one are told apart this way.
-static int usb_stream_card = -1; // the card usb_stream opened last
-static int usb_stream(int capture, int channels, int period, int periods, int *bytes) {
+static int usb_stream(int capture, int channels, int period, int periods, int *bytes, int *opened_card) {
     static const struct { unsigned format; int bytes; } FORMATS[] = {
         {SNDRV_PCM_FORMAT_S16_LE, 2}, {SNDRV_PCM_FORMAT_S24_3LE, 3}, {SNDRV_PCM_FORMAT_S32_LE, 4},
     };
@@ -322,7 +324,7 @@ static int usb_stream(int capture, int channels, int period, int periods, int *b
         for (size_t i = 0; i < sizeof FORMATS / sizeof FORMATS[0]; i++) {
             if (configure_as(fd, channels, period, periods, capture, FORMATS[i].format) == 0) {
                 *bytes = FORMATS[i].bytes;
-                usb_stream_card = card;
+                if (opened_card) *opened_card = card;
                 return fd;
             }
             ioctl(fd, SNDRV_PCM_IOCTL_HW_FREE);
@@ -349,15 +351,12 @@ static void *usb_thread(void *arg) {
             else nap_ms(1); // real time: never spin on a stream with nothing to give
             continue;
         }
-        unsigned w = atomic_load_explicit(&usb.written, memory_order_relaxed);
+        uint64_t w = atomic_load_explicit(&usb.written, memory_order_relaxed);
         for (int i = 0; i < (int)x.result; i++) {
             float v[2];
             for (int c = 0; c < 2; c++) {
                 const unsigned char *s = raw + (i * 2 + c) * usb.bytes;
-                int32_t a = usb.bytes == 2 ? (int32_t)(int16_t)(s[0] | s[1] << 8) << 16
-                          : usb.bytes == 3 ? (int32_t)((uint32_t)s[0] << 8 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 24)
-                                           : (int32_t)((uint32_t)s[0] | (uint32_t)s[1] << 8 | (uint32_t)s[2] << 16 | (uint32_t)s[3] << 24);
-                v[c] = (float)a / 2147483648.0f;
+                v[c] = usb_decode(s, usb.bytes);
             }
             unsigned at = (w + (unsigned)i) & (USB_RING - 1);
             usb.ring[at * 2] = v[0], usb.ring[at * 2 + 1] = v[1];
@@ -370,8 +369,8 @@ static void *usb_thread(void *arg) {
 static int usb_open(void) {
     rd_init();
     if (usb.fd >= 0) return 0;
-    int fd = usb_stream(1, 2, USB_IN_CHUNK, 32, &usb.bytes); // the same 2048 frames of room, in shorter chunks
-    if (fd < 0) fd = usb_stream(1, 2, 256, 8, &usb.bytes);
+    int fd = usb_stream(1, 2, USB_IN_CHUNK, 32, &usb.bytes, NULL); // the same 2048 frames of room, in shorter chunks
+    if (fd < 0) fd = usb_stream(1, 2, 256, 8, &usb.bytes, NULL);
     if (fd < 0) return -1;
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     usb.fd = fd;
@@ -402,7 +401,7 @@ static void usb_close(void) {
 #define USB_STEER 0.002 // the most the fill's error, and what is learnt, each move the reading: 2000 ppm
 #define USB_LEARN 1e-7  // of the error a period: slow enough not to swing (with USB_STEER, just damped)
 static void usb_take(float *in, int frames) {
-    unsigned w = atomic_load_explicit(&usb.written, memory_order_acquire);
+    uint64_t w = atomic_load_explicit(&usb.written, memory_order_acquire);
     double fill = (double)w - usb.read;
     // The fill steered to: USB_IN_FILL at the codec's usual 128 frames a period. A longer period
     // (256 or 512, where the codec will not take 128) needs four of its own in hand, or every
@@ -474,12 +473,12 @@ static struct {
     pthread_t thread;
     int started;
     float ring[USB_RING * 2];
-    atomic_uint written; // frames the audio thread has put in, all told
+    _Atomic uint64_t written; // frames the audio thread has put in, all told
     double read, ratio;
 } usbo = {.fd = -1, .ratio = 1.0};
 
 static void usbo_put(const float *mix, int frames) { // the audio thread: a period in, no waiting
-    unsigned w = atomic_load_explicit(&usbo.written, memory_order_relaxed);
+    uint64_t w = atomic_load_explicit(&usbo.written, memory_order_relaxed);
     for (int i = 0; i < frames; i++) {
         unsigned at = (w + (unsigned)i) & (USB_RING - 1);
         usbo.ring[at * 2] = mix[i * 2], usbo.ring[at * 2 + 1] = mix[i * 2 + 1];
@@ -489,11 +488,11 @@ static void usbo_put(const float *mix, int frames) { // the audio thread: a peri
 
 static int usbo_open(void) {
     rd_init();
-    int fd = usb_stream(0, 2, 256, 8, &usbo.bytes);
+    int fd = usb_stream(0, 2, 256, 8, &usbo.bytes, NULL);
     if (fd < 0) return -1;
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     usbo.fd = fd;
-    unsigned w = atomic_load(&usbo.written);
+    uint64_t w = atomic_load(&usbo.written);
     usbo.read = (double)w - USB_FILL < 0 ? 0 : (double)w - USB_FILL;
     usbo.ratio = 1.0;
     return 0;
@@ -509,7 +508,7 @@ static void usbo_close_fd(void) {
 
 // A period from the ring, steering its fill to USB_FILL (the reader here is the computer).
 static void usbo_take(float *buf, int frames) {
-    unsigned w = atomic_load_explicit(&usbo.written, memory_order_acquire);
+    uint64_t w = atomic_load_explicit(&usbo.written, memory_order_acquire);
     double fill = (double)w - usbo.read;
     if (fill < frames + RD_TAPS || fill > USB_RING - frames * 2) { // starved or overrun: start again at the fill
         memset(buf, 0, (size_t)frames * 2 * sizeof *buf);
@@ -556,7 +555,7 @@ static void *usbo_thread(void *arg) {
         }
         struct pollfd p = {.fd = usbo.fd, .events = POLLOUT};
         if (poll(&p, 1, 100) <= 0) { // the computer is not taking any: keep the ring's read up to date
-            unsigned w = atomic_load(&usbo.written);
+            uint64_t w = atomic_load(&usbo.written);
             if ((double)w - usbo.read > USB_RING / 2) usbo.read = (double)w - USB_FILL;
             continue;
         }
@@ -568,7 +567,7 @@ static void *usbo_thread(void *arg) {
             memset(f, 0, sizeof f);
         } else {
             if (was_silent) { // switched on: from the fill behind what the audio thread has put in
-                unsigned w = atomic_load(&usbo.written);
+                uint64_t w = atomic_load(&usbo.written);
                 usbo.read = (double)w - USB_FILL < 0 ? 0 : (double)w - USB_FILL, usbo.ratio = 1.0;
             }
             usbo_take(f, 256);
@@ -617,7 +616,7 @@ static struct {
     int fd, bytes, started;
     pthread_t thread;
     float ring[USB_RING * OUTS_CH];
-    atomic_uint written;
+    _Atomic uint64_t written;
     double read, ratio;
     // For the log: the card open (-1 none), frames the computer has taken, write errors, and the
     // loudest each channel has been since last asked.
@@ -627,7 +626,7 @@ static struct {
 } usbx = {.fd = -1, .ratio = 1.0, .card = -1};
 
 static void usbx_put(const struct engine *e, const float *mix, int frames) { // the audio thread
-    unsigned w = atomic_load_explicit(&usbx.written, memory_order_relaxed);
+    uint64_t w = atomic_load_explicit(&usbx.written, memory_order_relaxed);
     int with_mix = atomic_load_explicit(&usbx.mix, memory_order_relaxed), mc = (with_mix - 1) * 2; // its pair's first channel
     for (int i = 0; i < frames; i++) {
         float *d = &usbx.ring[((w + (unsigned)i) & (USB_RING - 1)) * OUTS_CH];
@@ -651,7 +650,7 @@ static void usbx_close_fd(void) {
 }
 
 static void usbx_take(float *buf, int frames) {
-    unsigned w = atomic_load_explicit(&usbx.written, memory_order_acquire);
+    uint64_t w = atomic_load_explicit(&usbx.written, memory_order_acquire);
     double fill = (double)w - usbx.read;
     if (fill < frames + RD_TAPS || fill > USB_RING - frames * 2) {
         memset(buf, 0, (size_t)frames * OUTS_CH * sizeof *buf);
@@ -663,7 +662,7 @@ static void usbx_take(float *buf, int frames) {
     double want = 1.0 + (err > 1 ? 1 : err < -1 ? -1 : err) * 0.0005;
     usbx.ratio += (want - usbx.ratio) * 0.01;
     for (int i = 0; i < frames; i++) { // (the sinc reader, rd_tab, on every channel)
-        unsigned a = (unsigned)usbx.read;
+        unsigned a = usb_frame_index(usbx.read);
         double pf = (usbx.read - floor(usbx.read)) * RD_PHASES;
         int pi = (int)pf;
         float u = (float)(pf - pi), acc[OUTS_CH] = {0};
@@ -688,7 +687,8 @@ static void *usbx_thread(void *arg) {
             continue;
         }
         if (usbx.fd < 0) {
-            int fd = usb_stream(0, OUTS_CH, OUTS_PERIOD, 8, &usbx.bytes), card = usb_stream_card;
+            int card = -1;
+            int fd = usb_stream(0, OUTS_CH, OUTS_PERIOD, 8, &usbx.bytes, &card);
             if (fd < 0) {
                 nap_ms(1000); // the outs' device not up yet, or no computer
                 continue;
@@ -696,13 +696,13 @@ static void *usbx_thread(void *arg) {
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
             usbx.fd = fd;
             atomic_store(&usbx.card, card);
-            unsigned w = atomic_load(&usbx.written);
+            uint64_t w = atomic_load(&usbx.written);
             usbx.read = (double)w - USB_FILL < 0 ? 0 : (double)w - USB_FILL;
             usbx.ratio = 1.0;
         }
         struct pollfd p = {.fd = usbx.fd, .events = POLLOUT};
         if (poll(&p, 1, 100) <= 0) {
-            unsigned w = atomic_load(&usbx.written);
+            uint64_t w = atomic_load(&usbx.written);
             if ((double)w - usbx.read > USB_RING / 2) usbx.read = (double)w - USB_FILL;
             continue;
         }

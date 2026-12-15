@@ -84,7 +84,8 @@ static int write_wav(const char *path, const struct sample *x, int32_t start, in
     unsigned char *dh = sm + 8 + 56;
     memcpy(dh, "data", 4);
     put32(dh + 4, data);
-    FILE *f = fopen(path, "wb");
+    struct save_file file;
+    FILE *f = save_open(&file, path);
     if (!f) return -1;
     int ok = fwrite(h, 1, sizeof h, f) == sizeof h;
     int16_t buf[1024];
@@ -99,13 +100,12 @@ static int write_wav(const char *path, const struct sample *x, int32_t start, in
             float v = x->data[a * x->channels + sc] * (1 - t) + x->data[b * x->channels + sc] * t;
             long q = lrintf(v * 32768.0f); // the inverse of reading: 16-bit sounds come back exact
             buf[nb++] = (int16_t)(q > 32767 ? 32767 : q < -32768 ? -32768 : q);
-            if (nb == 1024) ok &= fwrite(buf, 2, (size_t)nb, f) == (size_t)nb, save_progress_wrote(f, 2L * nb, 0), nb = 0;
+            if (nb == 1024) ok &= fwrite(buf, 2, (size_t)nb, f) == (size_t)nb && save_progress_wrote(f, 2L * nb, 0), nb = 0;
         }
     }
     if (nb) ok &= fwrite(buf, 2, (size_t)nb, f) == (size_t)nb;
-    if (ok) save_progress_wrote(f, 2L * nb, 1);
-    ok &= fclose(f) == 0;
-    return ok ? 0 : -1;
+    if (ok) ok = save_progress_wrote(f, 2L * nb, 1);
+    return save_close(&file, ok);
 }
 
 // The MPC2500's pad Level and mixer level (0..100) as loudness, measured on Akai OS 1.24 in the

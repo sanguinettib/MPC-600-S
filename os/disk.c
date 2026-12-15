@@ -117,13 +117,14 @@ static void rints(struct bin *b, void *dst, int cap) { // what fits; the rest of
     if (!b->ok) return;
     int take = n < cap ? n : cap;
     if (take && fread(dst, 4, (size_t)take, b->f) != (size_t)take) b->ok = 0;
-    if (n > take) fseek(b->f, (long)(n - take) * 4, SEEK_CUR);
+    if (n > take && (fseek(b->f, (long)(n - take) * 4 - 1, SEEK_CUR) || fgetc(b->f) == EOF)) b->ok = 0;
 }
 
 // ---- Paths ----
 
 static int make_dirs(const char *path) { // like mkdir -p
-    char p[600];
+    char p[1024];
+    if (strlen(path) >= sizeof p) return -1;
     snprintf(p, sizeof p, "%s", path);
     for (char *c = p + 1; *c; c++)
         if (*c == '/') {
@@ -217,7 +218,7 @@ static void clean_path(const char *in, char *b, size_t n) {
 }
 
 // An Akai .SND's trim, loop and tune on a pad (its level stays the pad's own).
-static void snd_to_pad(struct pad_params *p, const struct sample *x, const struct snd_info *in) {
+void disk_snd_to_pad(struct pad_params *p, const struct sample *x, const struct snd_info *in) {
     p->start = in->start, p->end = in->end > p->start ? in->end : x->frames;
     p->loop = in->loop_len > 0 ? p->end - in->loop_len : p->start;
     p->loop_on = in->loop_on;
@@ -320,14 +321,29 @@ static int remove_tree(const char *path) {
         struct dirent *e;
         while (d && (e = readdir(d))) {
             if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            char sub[700];
-            snprintf(sub, sizeof sub, "%s/%s", path, e->d_name);
-            remove_tree(sub);
+            char sub[1024];
+            int n = snprintf(sub, sizeof sub, "%s/%s", path, e->d_name);
+            if (n > 0 && (size_t)n < sizeof sub) remove_tree(sub);
         }
         if (d) closedir(d);
         return rmdir(path);
     }
     return unlink(path);
+}
+
+// Keep any previous recovery copy. Never delete an original to make room for a backup.
+static int move_aside(const char *path, char *aside, size_t cap) {
+    struct stat st;
+    aside[0] = 0;
+    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
+    for (int i = 0; i < 100; i++) {
+        int n = i ? snprintf(aside, cap, "%s.old.%d", path, i) : snprintf(aside, cap, "%s.old", path);
+        if (n < 0 || (size_t)n >= cap) return -1;
+        if (lstat(aside, &st) == 0) continue;
+        if (errno != ENOENT) return -1;
+        return rename(path, aside);
+    }
+    return -1;
 }
 
 // A save over: written, so it is put on the card now and what it replaced (put aside) goes; or
@@ -346,7 +362,7 @@ static void save_done(const char *path, const char *aside, int rc) {
 
 struct sound_list {
     struct sample **s;
-    int n, cap;
+    int n, cap, failed;
 };
 
 static int sound_index(struct sound_list *l, struct sample *x) {
@@ -355,7 +371,7 @@ static int sound_index(struct sound_list *l, struct sample *x) {
     if (l->n == l->cap) {
         int cap = l->cap ? l->cap * 2 : 64;
         struct sample **g = realloc(l->s, (size_t)cap * sizeof *g);
-        if (!g) return -1;
+        if (!g) return l->failed = 1, -1;
         l->s = g, l->cap = cap;
     }
     l->s[l->n] = x;
@@ -373,12 +389,13 @@ static int write_sounds(const struct sound_list *l, const char *dir) {
     return 0;
 }
 
-static struct sample **read_sounds(const char *dir, int n) {
+static struct sample **read_sounds(const char *dir, int n, int *missing) {
     struct sample **out = calloc((size_t)(n > 0 ? n : 1), sizeof *out);
     char p[700];
     for (int i = 0; out && i < n; i++) {
         snprintf(p, sizeof p, "%s/samples/%03d.wav", dir, i);
-        out[i] = wav_load(p); // a missing sound leaves its pads empty
+        out[i] = wav_load_project(p);
+        if (!out[i]) (*missing)++; // keep the indices of all remaining sounds
     }
     return out;
 }
@@ -419,7 +436,7 @@ static void read_s600(struct bin *b, struct s600_params *sp, struct s600_kgs *kg
     if (!b->ok) return;
     int take = n < 4096 ? n : 4096;
     if (take && fread(buf, 4, (size_t)take, b->f) != (size_t)take) b->ok = 0;
-    if (n > take) fseek(b->f, (long)(n - take) * 4, SEEK_CUR);
+    if (n > take && (fseek(b->f, (long)(n - take) * 4 - 1, SEEK_CUR) || fgetc(b->f) == EOF)) b->ok = 0;
     if (!b->ok) return;
     int sp_n = take, at = -1;
     for (int i = 0; i + 1 < take && at < 0; i++)
@@ -434,36 +451,41 @@ static void read_s600(struct bin *b, struct s600_params *sp, struct s600_kgs *kg
     }
 }
 
-// Into program `to`, emptied first. Pads whose sound is missing stay empty.
-static void read_program(struct os *s, struct bin *b, struct sample **sounds, int nsounds, int to) {
-    char name[64];
-    rstr(b, name, sizeof name);
-    int type = r32(b), npads = r32(b), s600 = type & 0xff, inst = (type >> 8) - 2;
-    if (!b->ok) return;
+// Parse into private storage. Only install programs after validating the entire descriptor.
+static void read_program(struct os_program *g, struct bin *b, struct sample **sounds, int nsounds) {
+    rstr(b, g->name, sizeof g->name);
+    int type = r32(b), npads = r32(b), inst = (type >> 8) - 2;
+    g->s600 = type & 0xff;
+    g->inst = inst >= -1 && inst < OS_PADS ? inst : 0;
+    if (npads < 0 || npads > OS_PADS || g->s600 >= PROG_TYPES) b->ok = 0;
+    for (int i = 0; i < npads && b->ok; i++) {
+        struct os_pad *pad = &g->pads[i];
+        int idx = r32(b);
+        rstr(b, pad->name, sizeof pad->name);
+        s600_defaults(&pad->sp);
+        rints(b, &pad->p, (int)(sizeof pad->p / 4));
+        read_s600(b, &pad->sp, &pad->kgs);
+        if (idx < -1 || idx >= nsounds) b->ok = 0;
+        else if (idx >= 0) pad->s = sounds[idx];
+    }
+}
+
+static void install_program(struct os *s, int to, const struct os_program *g) {
     int keep = s->program;
     os_program_clear(s, to);
     os_set_program(s, to);
-    snprintf(s->programs[to].name, sizeof s->programs[to].name, "%s", name);
-    for (int i = 0; i < npads && b->ok; i++) {
-        int idx = r32(b);
-        char pname[40];
-        rstr(b, pname, sizeof pname);
-        struct pad_params p;
-        struct s600_params sp;
-        static struct s600_kgs kgs;
-        memset(&p, 0, sizeof p);
-        s600_defaults(&sp);
-        rints(b, &p, (int)(sizeof p / 4));
-        read_s600(b, &sp, &kgs);
-        if (i >= OS_PADS || idx < 0 || idx >= nsounds || !sounds[idx]) continue;
-        os_pad_load(s, i, sounds[idx], pname);
-        s->pads[i].p = p;
-        s->pads[i].sp = sp;
-        s->pads[i].kgs = kgs;
+    snprintf(s->programs[to].name, sizeof g->name, "%s", g->name);
+    for (int i = 0; i < OS_PADS; i++) {
+        const struct os_pad *pad = &g->pads[i];
+        if (!pad->s) continue;
+        os_pad_load(s, i, pad->s, pad->name);
+        s->pads[i].p = pad->p;
+        s->pads[i].sp = pad->sp;
+        s->pads[i].kgs = pad->kgs;
         os_pad_push(s, i);
     }
-    s->programs[to].inst = inst >= -1 && inst < OS_PADS ? inst : 0; // none stored: A01
-    os_program_set_s600(s, to, s600); // and every MULTI instrument's keygroups, with every pad they name loaded
+    s->programs[to].inst = g->inst;
+    os_program_set_s600(s, to, g->s600);
     os_set_program(s, keep);
 }
 
@@ -507,6 +529,7 @@ static void read_track(struct bin *b, struct seq_track *k) {
         return;
     }
     k->notes = n ? calloc((size_t)n, sizeof *k->notes) : 0;
+    if (n && !k->notes) b->ok = 0;
     k->cap = k->notes ? n : 0;
     for (int i = 0; i < n && b->ok; i++) {
         int32_t v[5] = {0};
@@ -521,12 +544,13 @@ static void read_track(struct bin *b, struct seq_track *k) {
         return;
     }
     k->autos = n ? calloc((size_t)n, sizeof *k->autos) : 0;
+    if (n && !k->autos) b->ok = 0;
     k->capauto = k->autos ? n : 0;
     for (int i = 0; i < n && b->ok; i++) {
         int32_t v[4] = {0};
         rints(b, v, 4);
         if (k->autos)
-            k->autos[k->nauto++] = (struct seq_auto){.tick = (uint32_t)v[0], .pad = (uint8_t)v[1], .param = (uint8_t)v[2],
+            k->autos[k->nauto++] = (struct seq_auto){.tick = (uint32_t)v[0], .pad = (uint8_t)clampi(v[1], 0, 127), .param = (uint8_t)v[2],
                                                      .value = (uint8_t)v[3]};
     }
 }
@@ -545,14 +569,18 @@ int disk_project_save(struct os *s, const char *dir) {
         for (int i = 0; i < OS_PADS; i++)
             if (s->programs[g].pads[i].s) sound_index(&l, s->programs[g].pads[i].s);
     for (int m = 0; m < s->nmemory; m++) sound_index(&l, s->memory[m].s);
-    fwrite("M6P1", 1, 4, b.f);
+    struct seq *sq = seq_snapshot(&s->seq, -1);
+    if (!sq) {
+        fclose(b.f);
+        free(l.s);
+        return -1;
+    }
+    b.ok = fwrite("M6P1", 1, 4, b.f) == 4;
     w32(&b, l.n);
     w32(&b, OS_PROGRAMS);
     for (int g = 0; g < OS_PROGRAMS; g++) write_program(&b, &l, &s->programs[g]);
     w32(&b, s->nmemory);
     for (int m = 0; m < s->nmemory; m++) w32(&b, sound_index(&l, s->memory[m].s)), wstr(&b, s->memory[m].name);
-    struct seq *sq = &s->seq;
-    pthread_mutex_lock(&sq->lock);
     w32(&b, SEQ_COUNT);
     for (int n = 0; n < SEQ_COUNT; n++) {
         const struct seq_sequence *q = &sq->sequence[n];
@@ -578,7 +606,6 @@ int disk_project_save(struct os *s, const char *dir) {
         wints(&b, m, 128);
         wints(&b, so, 128);
     }
-    pthread_mutex_unlock(&sq->lock);
     char line[1600];
     infx_save_line(s, line, sizeof line);
     wstr(&b, line);
@@ -590,11 +617,22 @@ int disk_project_save(struct os *s, const char *dir) {
     for (int g = 0; g < SEQ_SONGS; g++) wstr(&b, sq->song[g].name);
     rack_save_line(s, line, sizeof line); // the FX Rack's buses (2.1R)
     wstr(&b, line);
-    int ok = b.ok;
+    seq_snapshot_free(sq);
+    int ok = b.ok && !ferror(b.f) && fflush(b.f) == 0 && fsync(fileno(b.f)) == 0;
     if (fclose(b.f) != 0) ok = 0;
+    if (l.failed) ok = 0;
     if (ok && write_sounds(&l, dir) != 0) ok = 0;
     free(l.s);
     return ok ? 0 : -1;
+}
+
+// Old versions end between sections. A short read inside a section is an error.
+static int more_data(struct bin *b) {
+    if (!b->ok) return 0;
+    int c = fgetc(b->f);
+    if (c != EOF) return ungetc(c, b->f) != EOF;
+    if (ferror(b->f)) b->ok = 0;
+    return 0;
 }
 
 int disk_project_load(struct os *s, const char *dir) {
@@ -612,33 +650,27 @@ int disk_project_load(struct os *s, const char *dir) {
         fclose(b.f);
         return -1;
     }
-    struct sample **sounds = read_sounds(dir, nsounds);
-    // The old project goes: playing stopped, every pad and sound let go, undo forgotten.
-    seq_stop(&s->seq, 1);
-    engine_kill_all(s->engine);
-    os_undo_clear(s);
-    for (int m = 0; m < s->nmemory; m++) os_sample_release(s, s->memory[m].s);
-    s->nmemory = 0;
+    int missing = 0;
+    struct sample **sounds = read_sounds(dir, nsounds, &missing);
+    struct os_program *programs = calloc(OS_PROGRAMS, sizeof *programs);
+    struct seq *sq = calloc(1, sizeof *sq);
+    struct { int idx; char name[40]; } memory[OS_MEMORY];
+    if (!sounds || !programs || !sq) b.ok = 0;
     int nprog = r32(&b);
-    for (int g = 0; g < OS_PROGRAMS; g++) os_program_clear(s, g);
-    for (int g = 0; g < nprog && b.ok; g++) read_program(s, &b, sounds, nsounds, g < OS_PROGRAMS ? g : OS_PROGRAMS - 1);
+    if (nprog < 1 || nprog > OS_PROGRAMS) b.ok = 0;
+    for (int g = 0; g < nprog && b.ok; g++) read_program(&programs[g], &b, sounds, nsounds);
     int nmem = r32(&b);
+    if (nmem < 0 || nmem > OS_MEMORY) b.ok = 0;
     for (int m = 0; m < nmem && b.ok; m++) {
-        int idx = r32(&b);
-        char name[40];
-        rstr(&b, name, sizeof name);
-        if (idx >= 0 && idx < nsounds && sounds[idx]) os_memory_add(s, sounds[idx], name);
+        memory[m].idx = r32(&b);
+        if (memory[m].idx < 0 || memory[m].idx >= nsounds) b.ok = 0;
+        rstr(&b, memory[m].name, sizeof memory[m].name);
     }
-    struct seq *sq = &s->seq;
-    pthread_mutex_lock(&sq->lock);
     int nseq = r32(&b);
-    for (int n = 0; n < SEQ_COUNT; n++) // the old sequences' notes go
-        for (int t = 0; t < SEQ_TRACKS; t++) {
-            struct seq_track *k = &sq->sequence[n].track[t];
-            free(k->notes), free(k->autos);
-            k->notes = 0, k->autos = 0, k->count = k->cap = k->nauto = k->capauto = 0;
-        }
-    for (int n = 0; n < nseq && b.ok && n < SEQ_COUNT; n++) {
+    if (nseq < 1 || nseq > SEQ_COUNT) b.ok = 0;
+    if (b.ok)
+        for (int n = 0; n < SEQ_COUNT; n++) seq_sequence_reset(&sq->sequence[n], n);
+    for (int n = 0; n < nseq && b.ok; n++) {
         struct seq_sequence *q = &sq->sequence[n];
         rstr(&b, q->name, sizeof q->name);
         int32_t f[5] = {2, 4, 4, 900, 0};
@@ -646,17 +678,15 @@ int disk_project_load(struct os *s, const char *dir) {
         q->bars = clampi(f[0], 1, SEQ_MAX_BARS), q->sig_num = clampi(f[1], 1, 16), q->sig_den = f[2] == 8 || f[2] == 16 ? f[2] : 4;
         q->tempo10 = clampi(f[3], 300, 3000), q->loop_bar = clampi(f[4], 0, q->bars);
         int ntr = r32(&b);
-        for (int t = 0; t < ntr && b.ok; t++) {
-            struct seq_track spare = {0};
-            read_track(&b, t < SEQ_TRACKS ? &q->track[t] : &spare);
-            free(spare.notes), free(spare.autos);
-        }
+        if (ntr < 0 || ntr > SEQ_TRACKS) b.ok = 0;
+        for (int t = 0; t < ntr && b.ok; t++) read_track(&b, &q->track[t]);
     }
-    int whole = b.ok; // the programs, sounds and sequences were all there (what follows, an older project may not have)
-    int nsongs = r32(&b);
+    int nsongs = more_data(&b) ? r32(&b) : 0;
+    if (nsongs < 0 || nsongs > SEQ_SONGS) b.ok = 0;
     for (int g = 0; g < nsongs && b.ok; g++) {
-        struct seq_song tmp = {0}, *song = g < SEQ_SONGS ? &sq->song[g] : &tmp;
+        struct seq_song *song = &sq->song[g];
         int n = r32(&b);
+        if (n < 0 || n > SONG_STEPS) b.ok = 0;
         song->nsteps = 0;
         for (int i = 0; i < n && b.ok; i++) {
             int a = r32(&b), r = r32(&b);
@@ -664,47 +694,75 @@ int disk_project_load(struct os *s, const char *dir) {
         }
     }
     int32_t st[18] = {0, 0, TC_16, 50, 0, 0, METRO_REC, CLICK_4, 80, 1, 1, 0, REP_16, 0, 0, SEQ_RES_MPC3000, 0, 0};
-    rints(&b, st, 18);
-    sq->current = clampi(st[0], 0, SEQ_COUNT - 1), sq->track = clampi(st[1], 0, SEQ_TRACKS - 1);
-    sq->tc = clampi(st[2], 0, TC_COUNT - 1), sq->swing = clampi(st[3], 50, 75), sq->shift_later = st[4];
-    sq->shift_ticks = clampi(st[5], 0, SEQ_PPQ / 2 - 1), sq->metronome = clampi(st[6], 0, 2), sq->click_rate = clampi(st[7], 0, CLICK_RATES - 1);
-    sq->click_volume = clampi(st[8], 0, 100), sq->count_in = st[9] != 0, sq->count_bars = clampi(st[10], 1, SEQ_COUNT_BARS_MAX);
-    sq->count_wait = st[11] != 0, sq->rep_rate = clampi(st[12], 0, REP_RATES - 1), sq->arp = st[13] != 0;
-    sq->arp_pattern = clampi(st[14], 0, seq_arp_patterns() - 1), sq->res = clampi(st[15], 0, SEQ_RES_COUNT - 1);
-    sq->click_audio = st[16] != 0, sq->click_loop = st[17] != 0;
-    sq->pos = 0, sq->next = -1;
-    for (int g = 0; g < OS_PROGRAMS && b.ok; g++) {
+    if (more_data(&b)) rints(&b, st, 18);
+    for (int g = 0; g < OS_PROGRAMS && more_data(&b); g++) {
         int32_t m[128] = {0}, so[128] = {0};
         rints(&b, m, 128);
         rints(&b, so, 128);
         for (int i = 0; i < 128; i++) sq->pad_mute[g][i] = m[i] != 0, sq->pad_solo[g][i] = so[i] != 0;
     }
-    pthread_mutex_unlock(&sq->lock);
-    char line[1600];
-    rstr(&b, line, sizeof line);
-    if (b.ok) infx_load_line(s, line);
-    rstr(&b, line, sizeof line);
-    master_defaults(&s->master); // the master effects belong to the project: none saved, none on
-    if (b.ok) master_load_line(&s->master, line);
-    rstr(&b, line, sizeof line);
-    inserts_load_line(s, b.ok ? line : ""); // none saved (an older project): none
-    for (int g = 0; g < SEQ_SONGS; g++) sq->song[g].name[0] = 0;
-    int nnames = b.ok ? r32(&b) : 0; // the songs' names (none in an older project)
-    for (int g = 0; g < nnames && g < 1000 && b.ok; g++) {
-        char nm[64];
-        rstr(&b, nm, sizeof nm);
-        if (b.ok && g < SEQ_SONGS) snprintf(sq->song[g].name, sizeof sq->song[g].name, "%s", nm);
-    }
-    line[0] = 0;
-    if (b.ok) rstr(&b, line, sizeof line);
-    rack_load_line(s, b.ok ? line : ""); // none saved (an older project): the buses empty
+    char fx[1600] = "", master[1600] = "", inserts[1600] = "", rack[1600] = "";
+    if (more_data(&b)) rstr(&b, fx, sizeof fx);
+    if (more_data(&b)) rstr(&b, master, sizeof master);
+    if (more_data(&b)) rstr(&b, inserts, sizeof inserts);
+    int nnames = more_data(&b) ? r32(&b) : 0;
+    if (nnames < 0 || nnames > SEQ_SONGS) b.ok = 0;
+    for (int g = 0; g < nnames && b.ok; g++) rstr(&b, sq->song[g].name, sizeof sq->song[g].name);
+    if (more_data(&b)) rstr(&b, rack, sizeof rack);
     fclose(b.f);
-    for (int i = 0; i < nsounds; i++) // a sound nothing took (a pad that no longer exists)
-        if (sounds[i] && sounds[i]->refs == 0) sample_free(sounds[i]);
-    free(sounds);
-    s->eq_seq = -1; // every track's EQ and sends to the engine, next frame
+    if (!b.ok) goto cleanup;
+
+    seq_stop(&s->seq, 1);
+    engine_kill_all(s->engine);
+    os_undo_clear(s);
+    for (int m = 0; m < s->nmemory; m++) os_sample_release(s, s->memory[m].s);
+    s->nmemory = 0;
+    for (int g = 0; g < nprog; g++) install_program(s, g, &programs[g]);
+    for (int g = nprog; g < OS_PROGRAMS; g++) os_program_clear(s, g);
+    for (int m = 0; m < nmem; m++)
+        if (sounds[memory[m].idx]) os_memory_add(s, sounds[memory[m].idx], memory[m].name);
+    s->missing_sounds = missing;
+
+    // Exchange ownership. Free the old event lists after releasing the audio lock.
+    struct seq *live = &s->seq;
+    pthread_mutex_lock(&live->lock);
+    for (int n = 0; n < SEQ_COUNT; n++) {
+        struct seq_sequence old = live->sequence[n];
+        live->sequence[n] = sq->sequence[n];
+        sq->sequence[n] = old;
+    }
+    memcpy(live->song, sq->song, sizeof live->song);
+    memcpy(live->pad_mute, sq->pad_mute, sizeof live->pad_mute);
+    memcpy(live->pad_solo, sq->pad_solo, sizeof live->pad_solo);
+    live->current = clampi(st[0], 0, SEQ_COUNT - 1), live->track = clampi(st[1], 0, SEQ_TRACKS - 1);
+    live->tc = clampi(st[2], 0, TC_COUNT - 1), live->swing = clampi(st[3], 50, 75), live->shift_later = st[4];
+    live->shift_ticks = clampi(st[5], 0, SEQ_PPQ / 2 - 1), live->metronome = clampi(st[6], 0, 2), live->click_rate = clampi(st[7], 0, CLICK_RATES - 1);
+    live->click_volume = clampi(st[8], 0, 100), live->count_in = st[9] != 0, live->count_bars = clampi(st[10], 1, SEQ_COUNT_BARS_MAX);
+    live->count_wait = st[11] != 0, live->rep_rate = clampi(st[12], 0, REP_RATES - 1), live->arp = st[13] != 0;
+    live->arp_pattern = clampi(st[14], 0, seq_arp_patterns() - 1), live->res = clampi(st[15], 0, SEQ_RES_COUNT - 1);
+    live->click_audio = st[16] != 0, live->click_loop = st[17] != 0;
+    live->pos = 0, live->next = -1;
+    pthread_mutex_unlock(&live->lock);
+    if (*fx) infx_load_line(s, fx);
+    master_defaults(&s->master);
+    if (*master) master_load_line(&s->master, master);
+    inserts_load_line(s, inserts);
+    rack_load_line(s, rack);
+    s->eq_seq = -1;
     s->selected = 0;
-    return whole ? 0 : -1; // a file cut short: what could be read is in memory, and the load says it failed
+cleanup:
+    if (sq)
+        for (int n = 0; n < SEQ_COUNT; n++)
+            for (int t = 0; t < SEQ_TRACKS; t++) {
+                free(sq->sequence[n].track[t].notes);
+                free(sq->sequence[n].track[t].autos);
+            }
+    free(sq);
+    free(programs);
+    for (int i = 0; sounds && i < nsounds; i++)
+        if (sounds[i] && !sounds[i]->refs) sample_free(sounds[i]);
+    free(sounds);
+    return b.ok ? 0 : -1;
 }
 
 // Clear all: everything a project holds goes, as at power-on: playing stopped, every pad, sound,
@@ -758,17 +816,18 @@ int disk_program_save(struct os *s, int program, const char *dir) {
     struct sound_list l = {0};
     for (int i = 0; i < OS_PADS; i++)
         if (s->programs[program].pads[i].s) sound_index(&l, s->programs[program].pads[i].s);
-    fwrite("M6G1", 1, 4, b.f);
+    b.ok = fwrite("M6G1", 1, 4, b.f) == 4;
     w32(&b, l.n);
     write_program(&b, &l, &s->programs[program]);
-    int ok = b.ok;
+    int ok = b.ok && !ferror(b.f) && fflush(b.f) == 0 && fsync(fileno(b.f)) == 0;
     if (fclose(b.f) != 0) ok = 0;
+    if (l.failed) ok = 0;
     if (ok && write_sounds(&l, dir) != 0) ok = 0;
     free(l.s);
     return ok ? 0 : -1;
 }
 
-int disk_program_load(struct os *s, int program, const char *dir) {
+static int load_program(struct os *s, int program, const char *dir, int clear) {
     char p[700];
     snprintf(p, sizeof p, "%s/program.bin", dir);
     struct bin b = {fopen(p, "rb"), 1};
@@ -779,14 +838,27 @@ int disk_program_load(struct os *s, int program, const char *dir) {
         fclose(b.f);
         return -1;
     }
-    struct sample **sounds = read_sounds(dir, n);
-    os_undo_save(s, "Load Program");
-    read_program(s, &b, sounds, n, program);
+    int missing = 0;
+    struct sample **sounds = read_sounds(dir, n, &missing);
+    struct os_program *g = calloc(1, sizeof *g);
+    if (!sounds || !g) b.ok = 0;
+    if (b.ok) read_program(g, &b, sounds, n);
     fclose(b.f);
-    for (int i = 0; i < n; i++)
-        if (sounds[i] && sounds[i]->refs == 0) sample_free(sounds[i]);
+    if (b.ok) {
+        if (clear) disk_clear_all(s);
+        else os_undo_save(s, "Load Program");
+        install_program(s, program, g);
+        s->missing_sounds = missing;
+    }
+    free(g);
+    for (int i = 0; sounds && i < n; i++)
+        if (sounds[i] && !sounds[i]->refs) sample_free(sounds[i]);
     free(sounds);
     return b.ok ? 0 : -1;
+}
+
+int disk_program_load(struct os *s, int program, const char *dir) {
+    return load_program(s, program, dir, 0);
 }
 
 // ---- An MPC 1000 / 2500 / 500 program ----
@@ -979,25 +1051,28 @@ int os_seq_in_use(struct os *s, int which) {
 int disk_seq_save(struct os *s, int which, const char *path) {
     struct bin b = {fopen(path, "wb"), 1};
     if (!b.f) return -1;
-    fwrite("M6S1", 1, 4, b.f);
-    struct seq *sq = &s->seq;
-    pthread_mutex_lock(&sq->lock);
+    struct seq *sq = seq_snapshot(&s->seq, clampi(which, 0, SEQ_COUNT - 1));
+    if (!sq) {
+        fclose(b.f);
+        return -1;
+    }
+    b.ok = fwrite("M6S1", 1, 4, b.f) == 4;
     const struct seq_sequence *q = &sq->sequence[clampi(which, 0, SEQ_COUNT - 1)];
     wstr(&b, q->name);
     int32_t f[] = {q->bars, q->sig_num, q->sig_den, q->tempo10, q->loop_bar};
     wints(&b, f, 5);
     w32(&b, SEQ_TRACKS);
     for (int t = 0; t < SEQ_TRACKS; t++) write_track(&b, &q->track[t]);
-    pthread_mutex_unlock(&sq->lock);
     char mline[400];
     master_save_line(&s->master, mline, sizeof mline); // the master effects go with it (older files end before this)
     wstr(&b, mline);
-    int ok = b.ok;
+    seq_snapshot_free(sq);
+    int ok = b.ok && !ferror(b.f) && fflush(b.f) == 0 && fsync(fileno(b.f)) == 0;
     if (fclose(b.f) != 0) ok = 0;
     return ok ? 0 : -1;
 }
 
-int disk_seq_load(struct os *s, int which, const char *path) {
+static int load_seq(struct os *s, int which, const char *path, int clear) {
     struct bin b = {fopen(path, "rb"), 1};
     if (!b.f) return -1;
     char magic[4] = {0};
@@ -1008,17 +1083,13 @@ int disk_seq_load(struct os *s, int which, const char *path) {
     int32_t f[5] = {2, 4, 4, 900, 0};
     rints(&b, f, 5);
     int ntr = r32(&b);
-    for (int t = 0; t < ntr && b.ok; t++) {
-        struct seq_track spare = {0};
-        read_track(&b, t < SEQ_TRACKS ? &tmp->track[t] : &spare);
-        free(spare.notes), free(spare.autos);
-    }
+    if (ntr < 0 || ntr > SEQ_TRACKS) b.ok = 0;
+    for (int t = 0; t < ntr && b.ok; t++) read_track(&b, &tmp->track[t]);
     char mline[400] = "";
     int have_master = 0;
-    if (b.ok) { // the master effects, in files saved since they went with a sequence
+    if (more_data(&b)) { // the master effects, in files saved since they went with a sequence
         rstr(&b, mline, sizeof mline);
         have_master = b.ok;
-        b.ok = 1;
     }
     fclose(b.f);
     if (!b.ok) {
@@ -1026,7 +1097,8 @@ int disk_seq_load(struct os *s, int which, const char *path) {
         free(tmp);
         return -1;
     }
-    os_undo_save(s, "Load Sequence");
+    if (clear) disk_clear_all(s);
+    else os_undo_save(s, "Load Sequence");
     master_defaults(&s->master); // its own master effects, or none: never the last file's
     if (have_master) master_load_line(&s->master, mline);
     struct seq *sq = &s->seq;
@@ -1044,6 +1116,10 @@ int disk_seq_load(struct os *s, int which, const char *path) {
     free(tmp);
     s->eq_seq = -1; // the tracks' EQ and sends to the engine, next frame
     return 0;
+}
+
+int disk_seq_load(struct os *s, int which, const char *path) {
+    return load_seq(s, which, path, 0);
 }
 
 // ---- An MPC 1000 / 2500 / 500 project ----
@@ -1116,155 +1192,123 @@ struct disk_job {
     pthread_t thread;
     atomic_int done, file, files;
     atomic_long frames; // of the file being rendered
-    char label[40];     // "Mix", "T03 Hats"
+    atomic_int track; // 1-based, 0 for the mix
     struct os *s;
     int song, which, tracks, mix, mixdown, rc;
     char dir[700]; // an export's folder; a mixdown's file
 };
 
-// One render of the sequence (or song) into a WAV: one track alone (track >= 0, no Master FX),
-// or the whole mix with the Track FX and the Master FX. Ends 2 s after the music.
-static int render(struct os *s, int song, int which, int track, int mono, const char *path, struct disk_job *j) {
-    struct engine *e = calloc(1, sizeof *e);
-    struct seq *q = malloc(sizeof *q);
-    struct master *m = calloc(1, sizeof *m);
-    float *out = 0;
-    long n = 0, cap = 0;
-    int rc = -1;
-    struct fx_chain c;
-    memset(&c, 0, sizeof c);
-    struct fx_inserts *ic = calloc(1, sizeof *ic); // the insert effects, fresh, as set now
-    struct fx_rack *rk = calloc(1, sizeof *rk);
-    if (!e || !q || !m || !ic) goto done;
-    engine_init(e);
-    engine_copy_reader(e, s->engine); // sounds read as they are heard: the same reader, the same machine
-    memcpy(e->pad, s->engine->pad, sizeof e->pad); // every pad as the engine has it now
-    memcpy(e->bus, s->engine->bus, sizeof e->bus); // the track EQs
-    memcpy(e->km, s->engine->km, sizeof e->km);       // S600 MULTI instruments: their key maps
-    memcpy(e->km_of, s->engine->km_of, sizeof e->km_of);
-    if (fx_inserts_init(ic) == 0) {
-        for (int i = 0; i < FX_INSERTS; i++) {
-            atomic_store(&ic->track[i], atomic_load(&s->ins.track[i])), atomic_store(&ic->pos[i], atomic_load(&s->ins.pos[i]));
-            atomic_store(&ic->type[i], atomic_load(&s->ins.type[i]));
-            for (int k = 0; k < FX_PARAMS; k++) atomic_store(&ic->p[i][k], atomic_load(&s->ins.p[i][k]));
-        }
-        atomic_store(&ic->bpm10, atomic_load(&s->ins.bpm10));
-        memcpy(e->ins_track, s->engine->ins_track, sizeof e->ins_track);
-        memcpy(e->trk_cut, s->engine->trk_cut, sizeof e->trk_cut), memcpy(e->trk_pan, s->engine->trk_pan, sizeof e->trk_pan);
-        e->insert_hook = fx_insert_hook, e->insert_ctx = ic;
-    }
-    for (int i = 0; i < ENGINE_BUSES; i++) memset(e->bus[i].z, 0, sizeof e->bus[i].z);
-    pthread_mutex_lock(&s->seq.lock);
-    memcpy(q, &s->seq, sizeof *q);
-    pthread_mutex_unlock(&s->seq.lock);
-    pthread_mutex_init(&q->lock, 0);
-    q->mode = SEQ_STOPPED, q->npending = 0, q->nrecq = 0, q->repeat = 0, q->rec_arm = REC_ARM_OFF, q->count_in = 0;
-    q->metronome = METRO_OFF, q->sync_send = 0, q->midi_send = 0, q->midi_off = 1, q->next = -1, q->song_on = 0;
-    q->stop_flush = 0, q->missed = 0, q->abs = 0, q->pos = 0, q->erase_n = 0;
-    for (int i = 0; i < 16; i++) q->rep[i].on = 0;
-    for (int n2 = 0; n2 < SEQ_COUNT; n2++) q->sequence[n2].loop_bar = 0; // once through, not round and round
-    for (int n2 = 0; n2 < SEQ_COUNT; n2++) // only the track asked for, or all as mixed
-        for (int t = 0; t < SEQ_TRACKS; t++)
-            if (track >= 0) q->sequence[n2].track[t].mute = t != track, q->sequence[n2].track[t].solo = 0;
-    e->hook = seq_audio_block, e->hook_ctx = q;
-    if (track < 0) { // the mix: its sends and Track FX, then Master FX
-        if (fx_chain_init(&c) != 0) goto done;
-        for (int i = 0; i < FX_SLOTS; i++) {
-            atomic_store(&c.type[i], atomic_load(&s->fx.type[i]));
-            for (int k = 0; k < FX_PARAMS; k++) atomic_store(&c.p[i][k], atomic_load(&s->fx.p[i][k]));
-        }
-        atomic_store(&c.mode, atomic_load(&s->fx.mode));
-        atomic_store(&c.on, atomic_load(&s->fx.on));
-        atomic_store(&c.bpm10, atomic_load(&s->fx.bpm10));
-        memcpy(e->send, s->engine->send, sizeof e->send);
-        atomic_store(&e->sends_on, atomic_load(&s->engine->sends_on));
-        atomic_store(&e->pad_sends, atomic_load(&s->engine->pad_sends));
-        atomic_store(&e->fx_pad, atomic_load(&s->engine->fx_pad));
-        e->fx_hook = fx_engine_hook, e->fx_ctx = &c;
-        if (rk && fx_rack_init(rk) == 0) fx_rack_copy(rk, &s->rack), c.rack = rk; // the FX Rack's buses, fresh
-        master_init(m);
-        char line[256];
-        master_save_line(&s->master, line, sizeof line);
-        master_load_line(m, line);
-    }
-    if (song >= 0) seq_song_play(q, song, 0);
-    else q->current = which, seq_play(q, 1);
-    long tail = 0, limit = 44100L * 60 * 20; // twenty minutes at most
-    float block[2048];
-    while (tail < 44100 * 2 && n < limit) {
-        engine_render(e, block, 1024);
-        if (track < 0 && m->vfx) master_process(m, block, 1024);
-        if (n + 1024 > cap) {
-            long nc = cap ? cap * 2 : 44100 * 30;
-            float *g = realloc(out, (size_t)nc * 2 * sizeof(float));
-            if (!g) goto done;
-            out = g, cap = nc;
-        }
-        memcpy(out + n * 2, block, sizeof block);
-        n += 1024;
-        if (j) atomic_store_explicit(&j->frames, n, memory_order_relaxed);
-        if (q->mode == SEQ_STOPPED) tail += 1024;
-    }
-    struct sample *w = sample_new((int32_t)n, mono ? 1 : 2, 44100);
-    if (!w) goto done;
-    for (long i = 0; i < n; i++) {
-        if (mono) w->data[i] = 0.5f * (out[i * 2] + out[i * 2 + 1]);
-        else w->data[i * 2] = out[i * 2], w->data[i * 2 + 1] = out[i * 2 + 1];
-    }
-    rc = wav_save(path, w, 24);
-    sample_free(w);
-done:
-    if (c.slot[0])
-        for (int i = 0; i < FX_SLOTS; i++) fx_free(c.slot[i]);
-    if (ic) fx_inserts_free(ic), free(ic);
-    if (rk) fx_rack_free(rk), free(rk);
-    if (m && m->vfx) fx_free(m->vfx);
-    free(out), free(m), free(q), free(e);
-    return rc;
-}
-
 // Tracks with notes in the sequence, or in any of the song's.
-static void tracks_used(struct os *s, int song, int which, unsigned char *used) {
+static void tracks_used(struct seq *source, int song, int which, unsigned char *used) {
     memset(used, 0, SEQ_TRACKS);
-    pthread_mutex_lock(&s->seq.lock);
     if (song >= 0) {
-        const struct seq_song *g = &s->seq.song[song];
+        const struct seq_song *g = &source->song[song];
         for (int i = 0; i < g->nsteps; i++)
-            for (int t = 0; t < SEQ_TRACKS; t++) used[t] |= s->seq.sequence[g->step[i].seq].track[t].count > 0;
+            for (int t = 0; t < SEQ_TRACKS; t++) used[t] |= source->sequence[g->step[i].seq].track[t].count > 0;
     } else {
-        for (int t = 0; t < SEQ_TRACKS; t++) used[t] = s->seq.sequence[which].track[t].count > 0;
+        for (int t = 0; t < SEQ_TRACKS; t++) used[t] = source->sequence[which].track[t].count > 0;
     }
-    pthread_mutex_unlock(&s->seq.lock);
 }
 
 static void safe_name(const char *in, char *out, size_t n) {
     size_t j = 0;
-    for (size_t i = 0; in[i] && j + 1 < n; i++) out[j++] = strchr("/\\:*?\"<>|", in[i]) ? '_' : in[i];
+    for (size_t i = 0; in[i] && j + 1 < n; i++) out[j++] = ((unsigned char)in[i] < 32 || strchr("/\\:*?\"<>|", in[i])) ? '_' : in[i];
     out[j] = 0;
+}
+
+// Only retire files recorded by a completed export. A folder can also contain the
+// user's own WAVs, including files with names that look like stems.
+struct export_set {
+    char name[SEQ_TRACKS + 1][64]; // slot 0 is the mix
+};
+
+static int finish_export(const char *dir, const struct export_set *now) {
+    char path[800], manifest[800], line[160];
+    snprintf(manifest, sizeof manifest, "%s/.mpc600s-export", dir);
+    FILE *old = fopen(manifest, "rb");
+    if (!old && errno != ENOENT) return -1;
+    struct save_file file;
+    FILE *out = save_open(&file, manifest);
+    if (!out) {
+        if (old) fclose(old);
+        return -1;
+    }
+    int ok = 1;
+    fputs("MPC600S export 1\n", out);
+    struct stat current[SEQ_TRACKS + 1];
+    for (int i = 0; i <= SEQ_TRACKS; i++) {
+        if (!now->name[i][0]) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, now->name[i]);
+        if (lstat(path, &current[i]) != 0 || !S_ISREG(current[i].st_mode)) {
+            ok = 0;
+            break;
+        }
+        fprintf(out, "%lld %lld %s\n", (long long)current[i].st_size, (long long)current[i].st_mtime, now->name[i]);
+    }
+    if (old) {
+        if (!fgets(line, sizeof line, old) || strcmp(line, "MPC600S export 1\n")) ok = 0;
+        while (ok && fgets(line, sizeof line, old)) {
+            long long size, modified;
+            char name[64];
+            if (sscanf(line, "%lld %lld %63[^\n]", &size, &modified, name) != 3 ||
+                !strchr(line, '\n') || strchr(name, '/') || strchr(name, '\\')) continue;
+            int i = 0;
+            if (strcmp(name, "Mix.wav")) {
+                if (name[0] != 'T' || !isdigit((unsigned char)name[1]) || !isdigit((unsigned char)name[2]) ||
+                    name[3] != ' ' || !ends_ci(name, ".wav")) continue;
+                i = (name[1] - '0') * 10 + name[2] - '0';
+                if (!i || i > SEQ_TRACKS) continue;
+            }
+            if (!now->name[i][0]) { // this slot was not requested, keep its history
+                fputs(line, out);
+                continue;
+            }
+            if (!strcmp(name, now->name[i])) continue;
+            snprintf(path, sizeof path, "%s/%s", dir, name);
+            struct stat st;
+            if (lstat(path, &st) != 0) {
+                if (errno != ENOENT) ok = 0;
+                continue;
+            }
+            // A case-only rename may refer to the same file on the card.
+            if (st.st_dev == current[i].st_dev && st.st_ino == current[i].st_ino) continue;
+            if (S_ISREG(st.st_mode) && st.st_size == size && st.st_mtime == modified && unlink(path) != 0) ok = 0;
+        }
+        if (ferror(old)) ok = 0;
+        fclose(old);
+    }
+    return save_close(&file, ok);
 }
 
 // tracks: 0 none, 1 mono, 2 stereo. mix: the stereo mix with Master FX. Returns files written.
 static int export_files(struct os *s, int song, int which, int tracks, int mix, const char *dir, struct disk_job *j) {
-    if (make_dirs(dir) != 0) return -1;
+    if (strlen(dir) >= 700 || make_dirs(dir) != 0) return -1;
+    struct export_set now = {0};
+    struct seq *source = seq_snapshot(&s->seq, song >= 0 ? -1 : which);
+    if (!source) return -1;
     int written = 0, n = mix != 0, at = 0;
-    char p[700], nm[40];
+    char p[800], nm[40];
     unsigned char used[SEQ_TRACKS];
-    tracks_used(s, song, which, used);
+    tracks_used(source, song, which, used);
     for (int t = 0; tracks && t < SEQ_TRACKS; t++) n += used[t];
     if (j) atomic_store(&j->files, n);
     if (mix) {
-        snprintf(p, sizeof p, "%s/Mix.wav", dir);
-        if (j) snprintf(j->label, sizeof j->label, "Mix (with Master FX)"), atomic_store(&j->file, ++at);
-        if (render(s, song, which, -1, 0, p, j) == 0) written++;
+        strcpy(now.name[0], "Mix.wav");
+        snprintf(p, sizeof p, "%s/%s", dir, now.name[0]);
+        if (j) atomic_store(&j->track, 0), atomic_store(&j->file, ++at);
+        if (export_render(s, source, song, which, -1, 0, p, j ? &j->frames : NULL) == 0) written++;
     }
     for (int t = 0; tracks && t < SEQ_TRACKS; t++) {
         if (!used[t]) continue;
-        const struct seq_track *k = &s->seq.sequence[song >= 0 ? s->seq.song[song].step[0].seq : which].track[t];
+        const struct seq_track *k = &source->sequence[song >= 0 ? source->song[song].step[0].seq : which].track[t];
         safe_name(k->name[0] ? k->name : "Track", nm, sizeof nm);
-        snprintf(p, sizeof p, "%s/T%02d %s.wav", dir, t + 1, nm);
-        if (j) snprintf(j->label, sizeof j->label, "Track %02d %.14s", t + 1, nm), atomic_store(&j->file, ++at);
-        if (render(s, song, which, t, tracks == 1, p, j) == 0) written++;
+        snprintf(now.name[t + 1], sizeof now.name[0], "T%02d %s.wav", t + 1, nm);
+        snprintf(p, sizeof p, "%s/%s", dir, now.name[t + 1]);
+        if (j) atomic_store(&j->track, t + 1), atomic_store(&j->file, ++at);
+        if (export_render(s, source, song, which, t, tracks == 1, p, j ? &j->frames : NULL) == 0) written++;
     }
+    seq_snapshot_free(source);
+    if (written != n || (written && finish_export(dir, &now) != 0)) return -1;
     return written;
 }
 
@@ -1276,9 +1320,8 @@ static void *export_run(void *arg) {
     struct disk_job *j = arg;
     if (j->mixdown) { // the stereo mix alone, with the Track and Master FX
         atomic_store(&j->files, 1);
-        snprintf(j->label, sizeof j->label, "Mixdown (with Master FX)");
         atomic_store(&j->file, 1);
-        j->rc = render(j->s, j->song, j->which, -1, 0, j->dir, j) == 0 ? 1 : 0;
+        j->rc = export_render(j->s, &j->s->seq, j->song, j->which, -1, 0, j->dir, &j->frames) == 0 ? 1 : -1;
     } else {
         j->rc = export_files(j->s, j->song, j->which, j->tracks, j->mix, j->dir, j);
     }
@@ -1317,13 +1360,13 @@ static int has_autoload(const struct os *s) { // a project saved as AUTOLOAD, lo
     return s->data_dir && access(p, F_OK) == 0;
 }
 
-void disk_autoload(struct os *s) {
-    if (!s->data_dir) return;
+int disk_autoload(struct os *s) {
+    if (!s->data_dir) return -1;
     char p[700];
     snprintf(p, sizeof p, "%s/autoload/project.bin", s->data_dir);
-    if (access(p, F_OK) != 0) return;
+    if (access(p, F_OK) != 0) return -1;
     snprintf(p, sizeof p, "%s/autoload", s->data_dir);
-    disk_project_load(s, p);
+    return disk_project_load(s, p);
 }
 
 // ---- The page ----
@@ -1335,6 +1378,7 @@ int disk_naming(const struct os *s) {
 }
 
 static int clear_ok(int t) { // a load that adds to what is in memory: Clear all can come first
+    if (t == DISK_XPM) return 0; // an .xpm kit only fills the program it goes into: never Clear all
     return t == DISK_PROJECT || is_prog(t) || is_sound(t) || is_seqtype(t) || t == DISK_MPCPRJ || t == DISK_XLPRJ;
 }
 
@@ -1416,19 +1460,27 @@ static int file_type(const struct os *s, const char *dir, const char *name, cons
 }
 
 // Folders first, then items; each A to Z.
+struct sort_item { char name[sizeof ((struct os *)0)->disk_files[0]]; unsigned char dir; signed char type; };
+
+static int sort_order(const void *a, const void *b) {
+    const struct sort_item *x = a, *y = b;
+    if (x->dir != y->dir) return y->dir - x->dir;
+    return strcmp(x->name, y->name);
+}
+
 static void sort_list(struct os *s, int top) {
-    for (int i = top + 1; i < s->disk_nfiles; i++)
-        for (int j = i; j > top; j--) {
-            int a = s->disk_isdir[j - 1], b = s->disk_isdir[j];
-            if (a > b || (a == b && strcmp(s->disk_files[j - 1], s->disk_files[j]) <= 0)) break;
-            char tmp[sizeof s->disk_files[0]];
-            memcpy(tmp, s->disk_files[j], sizeof tmp);
-            memcpy(s->disk_files[j], s->disk_files[j - 1], sizeof tmp);
-            memcpy(s->disk_files[j - 1], tmp, sizeof tmp);
-            s->disk_isdir[j - 1] = (unsigned char)b, s->disk_isdir[j] = (unsigned char)a;
-            signed char ft = s->disk_ftype[j];
-            s->disk_ftype[j] = s->disk_ftype[j - 1], s->disk_ftype[j - 1] = ft;
-        }
+    static struct sort_item t[DISK_FILES_MAX]; // a big folder sorts fast (thousands of names)
+    int n = s->disk_nfiles - top;
+    if (n < 2) return;
+    for (int i = 0; i < n; i++) {
+        memcpy(t[i].name, s->disk_files[top + i], sizeof t[i].name);
+        t[i].dir = s->disk_isdir[top + i], t[i].type = s->disk_ftype[top + i];
+    }
+    qsort(t, (size_t)n, sizeof t[0], sort_order);
+    for (int i = 0; i < n; i++) {
+        memcpy(s->disk_files[top + i], t[i].name, sizeof t[i].name);
+        s->disk_isdir[top + i] = t[i].dir, s->disk_ftype[top + i] = t[i].type;
+    }
 }
 
 // Everything in the folder, named in full: ".." (not at the top of the card), the folders, then
@@ -1448,8 +1500,9 @@ static void list_all(struct os *s) {
         if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof s->disk_files[0]) continue; // hidden (a Mac's ._ files), or too long a name
         char sub[800], m[900];
         struct stat st;
-        snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
-        if (stat(sub, &st) != 0) continue;
+        int size = snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
+        if (size < 0 || size >= 700 || stat(sub, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode) && (size_t)size >= sizeof s->disk_at) continue;
         int k = s->disk_nfiles, type = -1, folder = 0;
         if (S_ISDIR(st.st_mode)) {
             snprintf(m, sizeof m, "%s/project.bin", sub);
@@ -1480,6 +1533,28 @@ static void base_name(const struct os *s, int i, char *out, size_t n) {
     if (dot && dot != out && t != DISK_PROJECT && t != DISK_PROGRAM && !s->disk_isdir[i]) *dot = 0;
 }
 
+// LOAD keeps the directory entry intact. Only AUTOLOAD has a synthetic name.
+static int load_path(const struct os *s, const char *dir, char *out, size_t cap) {
+    if (s->disk_file < 0 || s->disk_file >= s->disk_nfiles) return -1;
+    int n = !all_files(s) && s->disk_type == DISK_AUTOLOAD
+        ? snprintf(out, cap, "%s/autoload", s->data_dir)
+        : snprintf(out, cap, "%s/%s", dir, s->disk_files[s->disk_file]);
+    return n < 0 || (size_t)n >= cap ? -1 : 0;
+}
+
+// Keep both ends visible when a set of sounds shares a long prefix.
+static void display_name(const struct os *s, int i, char *out, int width) {
+    char base[DISK_FILENAME];
+    const char *name = s->disk_files[i];
+    if (!all_files(s) && !s->disk_isdir[i] && EXT[s->disk_type][0]) {
+        base_name(s, i, base, sizeof base);
+        name = base;
+    }
+    int len = (int)strlen(name), tail = width / 2;
+    if (len <= width) snprintf(out, width + 1, "%s", name);
+    else snprintf(out, width + 1, "%.*s...%s", width - tail - 3, name, name + len - tail);
+}
+
 // What is in the folder: ".." when inside one of your folders, your folders, then the saved
 // items of the type (folders holding a project or program, or files by extension), A to Z.
 static void list_files(struct os *s) {
@@ -1493,7 +1568,7 @@ static void list_files(struct os *s) {
         char p[700];
         snprintf(p, sizeof p, "%s/autoload/project.bin", s->data_dir);
         if (access(p, F_OK) == 0) snprintf(s->disk_files[s->disk_nfiles], sizeof s->disk_files[0], "AUTOLOAD"),
-                                  s->disk_isdir[s->disk_nfiles++] = 0;
+                                  s->disk_ftype[0] = DISK_AUTOLOAD, s->disk_isdir[s->disk_nfiles++] = 0;
         return;
     }
     char dir[700], here[700], root[700];
@@ -1507,11 +1582,12 @@ static void list_files(struct os *s) {
     struct dirent *e;
     const char *ext = EXT[s->disk_type], *mark = MARK[s->disk_type];
     while ((e = readdir(d)) && s->disk_nfiles < DISK_FILES_MAX) {
-        if (e->d_name[0] == '.') continue;
+        if (e->d_name[0] == '.' || strlen(e->d_name) >= DISK_FILENAME) continue;
         char sub[800];
         struct stat st;
-        snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
-        if (stat(sub, &st) != 0) continue;
+        int size = snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
+        if (size < 0 || size >= 700 || stat(sub, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode) && (size_t)size >= sizeof s->disk_at) continue;
         size_t len = strlen(e->d_name), el = strlen(ext);
         int folder = S_ISDIR(st.st_mode), item;
         if (folder) { // a saved project or program, or a folder of yours
@@ -1537,6 +1613,8 @@ static void list_files(struct os *s) {
             }
             item = 1;
         }
+        // LOAD uses the exact directory entry, even when the filter hides its extension.
+        if (s->disk_mode == DISK_LOAD) el = 0;
         snprintf(s->disk_files[s->disk_nfiles], sizeof s->disk_files[0], "%.*s", (int)(len - el), e->d_name);
         s->disk_ftype[s->disk_nfiles] = (signed char)(item ? s->disk_type : -1);
         s->disk_isdir[s->disk_nfiles++] = item ? 0 : 1;
@@ -1592,7 +1670,8 @@ static void open_folder(struct os *s, int i) {
         if (slash && slash != here) *slash = 0;
         snprintf(s->disk_at, sizeof s->disk_at, "%s", here);
     } else {
-        snprintf(s->disk_at, sizeof s->disk_at, "%.400s/%s", here, s->disk_files[i]);
+        if (strlen(here) + 1 + strlen(s->disk_files[i]) >= sizeof s->disk_at) return;
+        snprintf(s->disk_at, sizeof s->disk_at, "%s/%s", here, s->disk_files[i]);
     }
     s->disk_file = 0;
     if (!all_files(s)) snprintf(s->disk_last[s->disk_type], sizeof s->disk_last[0], "%s", s->disk_at); // kept for next time
@@ -1609,7 +1688,7 @@ static void open_folder(struct os *s, int i) {
 }
 
 // The type's folder as last used (if it is still there), and the item last loaded or saved in it.
-static char load_last[64]; // LOAD: the file last loaded, to start on
+static char load_last[DISK_FILENAME]; // LOAD: the file last loaded, to start on
 
 static void restore_folder(struct os *s) {
     if (all_files(s)) { // the folder last loaded from or browsed to, for every type
@@ -1703,10 +1782,11 @@ static void default_name(struct os *s) {
 
 void disk_open(struct os *s, int mode, int type) {
     if (s->screen != OS_DISK) s->disk_return = s->screen;
+    if (mode == DISK_LOAD) s->toast_until = 0; // stale save messages hide the selected file
     s->screen = OS_DISK;
     s->disk_mode = mode, s->disk_type = type;
     s->disk_cursor = s->disk_mode == DISK_SAVE ? DF_NAME : DF_MODE;
-    s->disk_ask = 0, s->disk_renaming = 0, s->disk_pending = 0, s->disk_newdir = 0;
+    s->disk_ask = 0, s->disk_renaming = 0, s->disk_pending = 0, s->disk_newdir = 0, s->disk_from_select = 0, s->disk_hold = 0;
     s->disk_used = 1, s->disk_page = 0; // Clear all stays as it was set, for the next load too
     s->disk_which = is_prog(type) ? s->program : is_seqtype(type) ? s->seq.current : 0;
     restore_folder(s); // where this type was last used; its own folder to start with
@@ -1785,11 +1865,41 @@ static long long save_bytes(struct os *s, int t) {
     return bytes;
 }
 
+// Finish a native project or program in a sibling folder before moving the old one.
+static int save_folder(struct os *s, int type, const char *path) {
+    char stage[700], aside[720], marker[760];
+    int n = snprintf(stage, sizeof stage, "%s.tmp.XXXXXX", path);
+    if (n < 0 || n + 18 >= (int)sizeof stage) return -1;
+    snprintf(marker, sizeof marker, "%s/%s", path, type == DISK_PROGRAM ? "program.bin" : "project.bin");
+    if (access(path, F_OK) == 0 && access(marker, F_OK) != 0) return -1;
+    if (!mkdtemp(stage)) return -1;
+    int rc = type == DISK_PROGRAM ? disk_program_save(s, s->disk_which, stage) : disk_project_save(s, stage);
+    if (rc || move_aside(path, aside, sizeof aside)) {
+        remove_tree(stage);
+        return -1;
+    }
+    if (rename(stage, path) != 0) {
+        if (aside[0]) rename(aside, path);
+        remove_tree(stage);
+        return -1;
+    }
+    save_done(path, aside, 0);
+    return 0;
+}
+
 // The action itself, a frame after its key, so "Working..." shows first.
 static void perform(struct os *s, struct ui *u, int action) {
     char name[64], path[700], msg[48];
     trimmed(s->disk_name, name, sizeof name);
     int rc = -1, t = s->disk_type;
+    char here[700];
+    if (action == 'L' || action == 'C' || action == 'R' || action == 'D') {
+        type_dir(s, t, here, sizeof here);
+        if (load_path(s, here, path, sizeof path) != 0) {
+            os_toast(s, u, "File unavailable");
+            return;
+        }
+    }
     if (action == 'S') { // save
         if (t != DISK_AUTOLOAD) {
             char dir[700];
@@ -1797,19 +1907,15 @@ static void perform(struct os *s, struct ui *u, int action) {
             make_dirs(dir);
         }
         item_path(s, t, name, path, sizeof path);
-        // Replaced whole. What is there already is put aside (NAME.old) until the new one is
-        // written, and comes back if it could not be: the card full, or the power gone half way
-        // (then NAME.old is what is left). Not the XPM and MPC project saves: theirs is a folder
-        // beside `path`, and `path` a file of the same name that is not theirs to delete.
+        int folder = t == DISK_PROJECT || t == DISK_AUTOLOAD || t == DISK_PROGRAM;
         char aside[720] = "";
-        if (!is_sound(t) && t != DISK_SETTINGS && t != DISK_FX && t != DISK_XPM && t != DISK_MPCPRJ && access(path, F_OK) == 0) {
-            snprintf(aside, sizeof aside, "%s.old", path);
-            remove_tree(aside);
-            if (rename(path, aside) != 0) aside[0] = 0, remove_tree(path);
+        if (!folder && !is_sound(t) && t != DISK_SETTINGS && t != DISK_XPM && t != DISK_MPCPRJ &&
+            move_aside(path, aside, sizeof aside) != 0) {
+            os_toast(s, u, "Could not replace");
+            return;
         }
         switch (t) {
-        case DISK_PROJECT: case DISK_AUTOLOAD: rc = disk_project_save(s, path); break;
-        case DISK_PROGRAM: rc = disk_program_save(s, s->disk_which, path); break;
+        case DISK_PROJECT: case DISK_AUTOLOAD: case DISK_PROGRAM: rc = save_folder(s, t, path); break;
         case DISK_SAMPLE: case DISK_WAVE: rc = s->pads[s->selected].s ? wav_save(path, s->pads[s->selected].s, 24) : -1; break;
         case DISK_SND: rc = snd_save_pad(s, s->selected, name, path); break;
         case DISK_SETTINGS: {
@@ -1896,31 +2002,26 @@ static void perform(struct os *s, struct ui *u, int action) {
             break;
         }
         }
-        save_done(path, aside, rc);
+        if (!folder) save_done(path, aside, rc);
         snprintf(msg, sizeof msg, rc == 0 ? "Saved: %.16s" : "Could not save %.10s", t == DISK_AUTOLOAD ? "AUTOLOAD" : name);
         if (rc == 0 && t != DISK_AUTOLOAD) snprintf(s->disk_last_saved[t], sizeof s->disk_last_saved[0], "%s", name);
-    } else if (action == 'L') { // load
+    } else if (action == 'L' || action == 'C') { // load
+        int clear = action == 'C';
+        os_load_preview_done(s);
         const char *file = s->disk_files[s->disk_file]; // named in full, as the folder holds it
-        char base[64], here[700];
-        type_dir(s, t, here, sizeof here);
-        if (all_files(s)) { // ALL FILES: the name in full
-            base_name(s, s->disk_file, base, sizeof base);
-            snprintf(path, sizeof path, "%.600s/%s", here, file);
-            snprintf(load_last, sizeof load_last, "%s", file);
-        } else { // one type: listed without its extension
-            snprintf(base, sizeof base, "%s", file);
-            item_path(s, t, file, path, sizeof path);
-        }
-        snprintf(s->disk_last_item[t], sizeof s->disk_last_item[0], "%s", base);
-        snprintf(s->disk_last_saved[t], sizeof s->disk_last_saved[0], "%s", base); // saving it again: under its name
+        char base[DISK_FILENAME];
+        base_name(s, s->disk_file, base, sizeof base);
+        if (all_files(s)) snprintf(load_last, sizeof load_last, "%s", file);
+        snprintf(s->disk_last_item[t], sizeof s->disk_last_item[0], "%s", file);
         if (all_files(s) || shares_folder(t)) clean_path(here, s->disk_load_at, sizeof s->disk_load_at); // the next load opens here
         switch (t) {
         case DISK_PROJECT: case DISK_AUTOLOAD: rc = disk_project_load(s, path); break;
-        case DISK_PROGRAM: rc = disk_program_load(s, s->disk_which, path); if (rc == 0) track_takes_program(s, s->disk_which); break;
+        case DISK_PROGRAM: rc = load_program(s, s->disk_which, path, clear); if (rc == 0) track_takes_program(s, s->disk_which); break;
         case DISK_SAMPLE: case DISK_WAVE: { // onto the selected pad (an S600 waveform: turn its loop on)
             struct sample *x = wav_load(path);
             if (x) {
-                os_undo_save(s, "Load Sample");
+                if (clear) disk_clear_all(s);
+                else os_undo_save(s, "Load Sample");
                 os_pad_assign(s, s->selected, x, base);
                 if (s->disk_type == DISK_SAMPLE) os_auto_root(s, s->selected);
                 rc = 0;
@@ -1931,9 +2032,10 @@ static void perform(struct os *s, struct ui *u, int action) {
             struct snd_info in;
             struct sample *x = snd_load(path, &in);
             if (x) {
-                os_undo_save(s, "Load Sample");
+                if (clear) disk_clear_all(s);
+                else os_undo_save(s, "Load Sample");
                 os_pad_assign(s, s->selected, x, in.name[0] ? in.name : base);
-                snd_to_pad(&s->pads[s->selected].p, x, &in);
+                disk_snd_to_pad(&s->pads[s->selected].p, x, &in);
                 os_pad_push(s, s->selected);
                 rc = 0;
             }
@@ -1950,7 +2052,7 @@ static void perform(struct os *s, struct ui *u, int action) {
         case DISK_FX: rc = infx_chain_load(s, path, 0); break;
         case DISK_TRACKFX: rc = infx_chain_load(s, path, 1); break;
         case DISK_ARP: rc = arp_load(s, clampi(s->disk_which, 0, ARP_USER - 1), path); break;
-        case DISK_SEQFILE: rc = disk_seq_load(s, s->disk_which, path); break;
+        case DISK_SEQFILE: rc = load_seq(s, s->disk_which, path, clear); break;
         case DISK_XLPRJ: {
             int pg = 0, sq = 0;
             if (disk_xl_project_load(s, path, &pg, &sq) != 0) snprintf(msg, sizeof msg, "Nothing to load in %.10s", file);
@@ -1995,13 +2097,14 @@ static void perform(struct os *s, struct ui *u, int action) {
         }
         case DISK_XPM: {
             int layers = 0, mixed = 0, pads = disk_xpm_program_load(s, s->disk_which, path, s->disk_xpm_layers, &layers, &mixed);
-            if (pads >= 0) track_takes_program(s, s->disk_which);
+            if (pads > 0) track_takes_program(s, s->disk_which);
             if (pads == -2) snprintf(msg, sizeof msg, "Not a drum program");
             else if (pads < 0) snprintf(msg, sizeof msg, "Not an XPM program");
+            else if (!pads) snprintf(msg, sizeof msg, "No playable pads");
             else if (s->mpc_missing) snprintf(msg, sizeof msg, "%d pads; %d WAVs not found", pads, s->mpc_missing);
             else if (mixed) snprintf(msg, sizeof msg, "%d pads; %d mixed", pads, mixed);
             else if (layers) snprintf(msg, sizeof msg, "%d pads; %d layered, 1 kept", pads, layers);
-            else snprintf(msg, sizeof msg, "Loaded %d pads", pads);
+            else snprintf(msg, sizeof msg, "Program %02d: %d pads", s->disk_which + 1, pads);
             os_toast(s, u, msg);
             list_files(s);
             return;
@@ -2024,7 +2127,17 @@ static void perform(struct os *s, struct ui *u, int action) {
             return;
         }
         }
-        snprintf(msg, sizeof msg, rc == 0 ? "Loaded: %.16s" : "Could not load %.10s", base);
+        if ((t == DISK_FX || t == DISK_TRACKFX) && rc == FX_CHAIN_CLASSIC_ONLY) {
+            os_toast(s, u, "Track FX needs CLASSIC");
+            list_files(s);
+            return;
+        }
+        int skipped = (t == DISK_FX || t == DISK_TRACKFX) && rc > 0 ? rc : 0;
+        if (!rc || skipped) snprintf(s->disk_last_saved[t], sizeof s->disk_last_saved[0], "%s", base);
+        if (skipped) snprintf(msg, sizeof msg, "Loaded, %d FX skipped", skipped);
+        else if (!rc && (t == DISK_PROJECT || t == DISK_AUTOLOAD || t == DISK_PROGRAM) && s->missing_sounds)
+            snprintf(msg, sizeof msg, "Loaded, %d WAV%s missing", s->missing_sounds, s->missing_sounds == 1 ? "" : "s");
+        else snprintf(msg, sizeof msg, rc == 0 ? "Loaded: %.16s" : "Could not load %.10s", base);
     } else if (action == 'E') { // export
         char dir[700], here[600];
         type_dir(s, t, here, sizeof here);
@@ -2038,7 +2151,6 @@ static void perform(struct os *s, struct ui *u, int action) {
             j->s = s, j->song = is_song(t) ? s->disk_which : -1, j->which = s->disk_which;
             j->tracks = s->disk_tracks, j->mix = s->disk_mix, j->mixdown = is_mixdown(t);
             snprintf(j->dir, sizeof j->dir, "%s", dir);
-            snprintf(j->label, sizeof j->label, "Starting");
             if (pthread_create(&j->thread, 0, export_run, j) == 0) {
                 s->disk_job = j;
                 return;
@@ -2055,27 +2167,15 @@ static void perform(struct os *s, struct ui *u, int action) {
         if (rc == 0) snprintf(s->disk_at, sizeof s->disk_at, "%s", path), s->disk_file = 0;
         snprintf(s->disk_name, sizeof s->disk_name, "%s", s->disk_keep); // the item's name back
     } else if (action == 'D') { // delete, once confirmed
-        if (all_files(s)) { // named in full
-            char here[700];
-            type_dir(s, t, here, sizeof here);
-            snprintf(path, sizeof path, "%.600s/%s", here, s->disk_files[s->disk_file]);
-        } else item_path(s, t, s->disk_files[s->disk_file], path, sizeof path);
         rc = remove_tree(path);
         snprintf(msg, sizeof msg, rc == 0 ? "Deleted" : "Could not delete");
     } else if (action == 'R') { // rename
-        char to[700];
-        if (all_files(s)) { // named in full: the new name keeps the file's extension
-            char here[700], base[64];
-            const char *file = s->disk_files[s->disk_file];
-            base_name(s, s->disk_file, base, sizeof base);
-            type_dir(s, t, here, sizeof here);
-            snprintf(path, sizeof path, "%.600s/%s", here, file);
-            snprintf(to, sizeof to, "%.600s/%s%s", here, name, file + strlen(base));
-        } else {
-            item_path(s, t, s->disk_files[s->disk_file], path, sizeof path);
-            item_path(s, t, name, to, sizeof to);
-        }
-        rc = access(to, F_OK) == 0 ? -1 : rename(path, to);
+        char to[700], base[DISK_FILENAME];
+        const char *file = s->disk_files[s->disk_file];
+        base_name(s, s->disk_file, base, sizeof base);
+        int len = snprintf(to, sizeof to, "%s/%s%s", here, name, file + strlen(base));
+        if ((all_files(s) || t != DISK_AUTOLOAD) && len > 0 && (size_t)len < sizeof to && access(to, F_OK) != 0)
+            rc = rename(path, to);
         snprintf(msg, sizeof msg, rc == 0 ? "Renamed: %.16s" : "Name taken or no card", name);
     }
     os_toast(s, u, msg);
@@ -2089,7 +2189,7 @@ static int export_progress(struct os *s, struct ui *u) {
     if (atomic_load(&j->done)) {
         pthread_join(j->thread, 0);
         char msg[48];
-        snprintf(msg, sizeof msg, j->rc > 0 ? "Exported %d files" : "Nothing to export", j->rc);
+        snprintf(msg, sizeof msg, j->rc > 0 ? "Exported %d files" : j->rc < 0 ? "Export incomplete" : "Nothing to export", j->rc);
         free(j);
         s->disk_job = 0;
         os_toast(s, u, msg);
@@ -2103,7 +2203,11 @@ static int export_progress(struct os *s, struct ui *u) {
     lcd_rule(u, TITLE_ROW, "Exporting");
     snprintf(line, sizeof line, "File %d of %d", file, files);
     lcd_center(u, 4, line);
-    lcd_center(u, 6, j->label);
+    int track = atomic_load(&j->track);
+    if (track) snprintf(line, sizeof line, "Track %02d %.14s", track,
+                        s->seq.sequence[j->song >= 0 ? s->seq.song[j->song].step[0].seq : j->which].track[track - 1].name);
+    else snprintf(line, sizeof line, "%s", !file ? "Starting" : j->mixdown ? "Mixdown (with Master FX)" : "Mix (with Master FX)");
+    lcd_center(u, 6, line);
     snprintf(line, sizeof line, "%ld:%02ld rendered", secs / 60, secs % 60);
     lcd_center(u, 8, line);
     int w = files > 0 ? (UI_W - 40) * (file > 0 ? file - 1 : 0) / files : 0; // a bar for the files done
@@ -2231,12 +2335,19 @@ static void import_frame(struct os *s, struct ui *u, const struct input *in) {
 
 // LOAD's second page: the folder's items, worked as Load Files is. The wheel moves the bar, pushing
 // it (or B3) opens a folder or loads the item, B1 goes up a folder (at the top: back to the settings),
-// B2 renames, SHIFT + B2 deletes (asked first).
+// B2 turns the preview on or off, as Sample Select's; SHIFT + B1 renames, SHIFT + B2 deletes (asked first).
 static void load_item(struct os *s); // the load, through its questions
+
+static void load_item_kept(struct os *s);
 
 static void load_item(struct os *s) {
     if (s->disk_clear && clear_ok(s->disk_type)) s->disk_ask = 'C';          // Clear all first?
-    else if (is_prog(s->disk_type) && !(s->disk_type == DISK_XLPGM && s->disk_nfiles && xl_file(DISK_XLPGM, s->disk_files[s->disk_file]) &&
+    else load_item_kept(s);
+}
+
+// The load with nothing else cleared: a program file only replaces the program it goes into.
+static void load_item_kept(struct os *s) {
+    if (is_prog(s->disk_type) && !(s->disk_type == DISK_XLPGM && s->disk_nfiles && xl_file(DISK_XLPGM, s->disk_files[s->disk_file]) &&
                                        ends_ci(s->disk_files[s->disk_file], ".aps")))
         s->disk_ask = 'P'; // into which program (an .APS: into the empty ones)
     else if (s->disk_type == DISK_ARP) s->disk_ask = 'P'; // into which USER pattern
@@ -2251,6 +2362,48 @@ static void load_entry(struct os *s, int type) {
     load_item(s);
 }
 
+// Sample Select's <Load> on a file that is not a sound: LOAD (ALL FILES) opens on its folder with
+// the bar on it, and the load starts as LOAD's would, its questions first. -1 when it is not there.
+int disk_load_file(struct os *s, const char *dir, const char *name) {
+    if (!s->data_dir) return -1;
+    disk_open(s, DISK_LOAD, s->disk_type);
+    s->disk_typed = 0, s->disk_page = 1, s->disk_cursor = DF_MODE;
+    snprintf(s->disk_at, sizeof s->disk_at, "%s", dir);
+    snprintf(s->disk_load_at, sizeof s->disk_load_at, "%s", dir);
+    s->disk_file = 0;
+    list_files(s);
+    int at = -1;
+    for (int i = 0; i < s->disk_nfiles && at < 0; i++)
+        if (s->disk_isdir[i] != 2 && strcmp(s->disk_files[i], name) == 0) at = i;
+    if (at < 0) return -1;
+    s->disk_file = at;
+    disk_keep_bar(s);
+    if (s->disk_isdir[at] == 1 && s->disk_ftype[at] != DISK_XLPRJ) return -1; // a plain folder
+    s->disk_from_select = 1; // loaded or cancelled: back to Sample Select, not left on LOAD
+    s->disk_hold = 1;
+    if (s->disk_ftype[at] < 0) s->disk_ask = 'U'; // not a file the MPC reads: said so
+    else load_entry(s, s->disk_ftype[at]);
+    return 0;
+}
+
+int disk_highlighted(const struct os *s, char *key, size_t kn, char *path, size_t pn) {
+    key[0] = 0;
+    if (path && pn) path[0] = 0;
+    if (s->screen != OS_DISK || !s->data_dir || s->disk_mode != DISK_LOAD || s->disk_page != 1) return -1;
+    char dir[700] = "";
+    type_dir(s, s->disk_type, dir, sizeof dir);
+    int n = s->disk_nfiles, at = s->disk_file, t = n && !s->disk_isdir[at] ? s->disk_ftype[at] : -1;
+    const char *name = n ? s->disk_files[at] : "";
+    snprintf(key, kn, "%.600s/%d/%s", dir, t, name);
+    if (path && t >= 0 && load_path(s, dir, path, pn) != 0) {
+        if (pn) path[0] = 0;
+        return -1;
+    }
+    return t;
+}
+
+static void draw_pending(struct os *s, struct ui *u);
+
 static void browse_frame(struct os *s, struct ui *u, const struct input *in) {
     int n = s->disk_nfiles;
     int was = s->disk_file;
@@ -2258,17 +2411,18 @@ static void browse_frame(struct os *s, struct ui *u, const struct input *in) {
     if (s->disk_file != was) disk_keep_bar(s);
     int on_item = n && !s->disk_isdir[s->disk_file], on_folder = n && s->disk_isdir[s->disk_file];
     int on_xl = on_folder && s->disk_isdir[s->disk_file] == 1 && s->disk_ftype[s->disk_file] == DISK_XLPRJ; // a 2000XL project's folder
-    if (input_down(in, IN_B1) && !in->shift) {                    // <Back>
+    if (input_down(in, IN_B1) && in->shift && on_item) {          // SHIFT + B1: <Rename>
+        base_name(s, s->disk_file, s->disk_name, sizeof s->disk_name);
+        s->disk_renaming = 1, s->disk_cursor = DF_NAME, s->disk_pos = 0;
+    } else if (input_down(in, IN_B1)) {                           // <Back>
         if (n && s->disk_isdir[0] == 2) open_folder(s, 0);
         else s->disk_page = 0;
     } else if (input_down(in, IN_B2) && in->shift && on_item) {   // SHIFT + B2: <Delete>, asked first
         s->disk_ask = 'D';
-    } else if (input_down(in, IN_B2) && on_xl) {                 // <Load Prj>: the whole 2000XL project
+    } else if (input_down(in, IN_B2) && on_xl && !in->shift) {  // <Load Prj>: the whole 2000XL project
         load_entry(s, DISK_XLPRJ);
-    } else if (input_down(in, IN_B2) && on_item) {               // <Rename>
-        if (all_files(s)) base_name(s, s->disk_file, s->disk_name, sizeof s->disk_name);
-        else snprintf(s->disk_name, sizeof s->disk_name, "%s", s->disk_files[s->disk_file]);
-        s->disk_renaming = 1, s->disk_cursor = DF_NAME, s->disk_pos = 0;
+    } else if (input_down(in, IN_B2)) {                          // <Prev On>: preview on or off, as Sample Select's
+        s->preview_on = !s->preview_on;
     } else if ((in->encoder_press || input_down(in, IN_B3)) && on_folder) {
         open_folder(s, s->disk_file);                             // <Open> (.. goes up)
     } else if ((in->encoder_press || input_down(in, IN_B3)) && on_item) {
@@ -2284,14 +2438,16 @@ static void browse_frame(struct os *s, struct ui *u, const struct input *in) {
     on_item = n && !s->disk_isdir[s->disk_file], on_folder = n && s->disk_isdir[s->disk_file];
     on_xl = on_folder && s->disk_isdir[s->disk_file] == 1 && s->disk_ftype[s->disk_file] == DISK_XLPRJ;
     int ft = n ? s->disk_ftype[s->disk_file] : -1;
-    lcd_text(u, 0, KEY_ROW, "<Back>");
-    if (on_item) lcd_text(u, 8, KEY_ROW, in->shift ? "<Delete>" : "<Rename>");
-    if (on_xl) lcd_text(u, 7, KEY_ROW, "<Load Prj>");
+    int hold = in->shift && on_item; // the keys SHIFT gives, on a file
+    lcd_text(u, 0, KEY_ROW, hold ? "<Rename>" : "<Back>");
+    if (on_xl && !in->shift) lcd_text(u, 7, KEY_ROW, "<Load Prj>");
+    else lcd_text(u, hold ? 10 : 8, KEY_ROW, hold ? "<Delete>" : s->preview_on ? "<Prev On>" : "<PrevOff>");
     if (on_folder) lcd_text(u, 20, KEY_ROW, "<Open>");
     else if (on_item) lcd_text(u, 20, KEY_ROW, "<Load>");
     char title[40]; // what the highlighted file loads as
     if (on_item && ft < 0) snprintf(title, sizeof title, "Load: unknown type");
     else if (on_item && is_sound(ft)) snprintf(title, sizeof title, "Load %s > %c%02d", ft == DISK_WAVE ? "S600 OSC" : TYPES[ft], 'A' + s->selected / 16, s->selected % 16 + 1);
+    else if (on_item && ft == DISK_XPM && s->preview_on && s->lp_kit && s->disk_file == was) snprintf(title, sizeof title, "Load XPM: pads play it");
     else if (on_item || on_xl) snprintf(title, sizeof title, "Load %s", TYPES[ft]);
     else snprintf(title, sizeof title, "Load");
     lcd_rule(u, TITLE_ROW, s->disk_pending ? "Working..." : title);
@@ -2304,7 +2460,8 @@ static void browse_frame(struct os *s, struct ui *u, const struct input *in) {
     if (!*where) where = "/";
     size_t len = strlen(where);
     lcd_text(u, 0, 3, len > LCD_COLS ? where + len - LCD_COLS : where);
-    int first_row = 4, rows = s->disk_clear ? 9 : 10;
+    int show_clear = s->disk_clear && (!on_item || clear_ok(ft));
+    int first_row = 4, rows = show_clear ? 9 : 10;
     int items = 0;
     for (int i = 0; i < n; i++) items += !s->disk_isdir[i] || s->disk_isdir[i] == 1;
     if (!n) lcd_center(u, 8, "(empty)");
@@ -2315,7 +2472,10 @@ static void browse_frame(struct os *s, struct ui *u, const struct input *in) {
         int i = top + r;
         char nm[LCD_COLS + 1];
         if (s->disk_isdir[i] == 2) snprintf(nm, sizeof nm, "..");
-        else snprintf(nm, sizeof nm, "%.24s%s", s->disk_files[i], s->disk_isdir[i] ? "/" : "");
+        else {
+            display_name(s, i, nm, 24);
+            if (s->disk_isdir[i]) strcat(nm, "/");
+        }
         if (i == s->disk_file) {
             snprintf(v, sizeof v, "%-*s", LCD_COLS, nm);
             lcd_inverse(u, 0, first_row + r, v);
@@ -2323,13 +2483,53 @@ static void browse_frame(struct os *s, struct ui *u, const struct input *in) {
             lcd_text(u, 0, first_row + r, nm);
         }
     }
-    if (s->disk_clear) lcd_inverse(u, 0, 13, " Clear all: YES ");
+    if (show_clear) lcd_inverse(u, 0, 13, " Clear all: YES ");
     lcd_rule(u, BOTTOM_ROW, 0);
+    draw_pending(s, u); // a load starting: said so over the list
 }
 
+// What is about to happen, plainly, while it does: a load, a save... (drawn the frame before it starts)
+static void draw_pending(struct os *s, struct ui *u) {
+    if (!s->disk_pending) return;
+    static const char *const WHAT[DISK_TYPES] = {"project", "program", "sample", "settings", "autoload", "FX chain", "arp pattern",
+                                                 "track FX", "S600 osc", ".SND", "XPM program", "sequence", "MIDI file", "2000XL file", "2000XL program", "2000XL project", "MPC file", "MPC program", "MPC project", "", "", "", ""};
+    char a[40];
+    int act = s->disk_pending;
+    if (act == 'E') snprintf(a, sizeof a, "Starting export");
+    else if (act == 'S') snprintf(a, sizeof a, "Saving %s", WHAT[s->disk_type]);
+    else if (act == 'L' || act == 'C') snprintf(a, sizeof a, "Loading %s", WHAT[s->disk_type]);
+    else if (act == 'D') snprintf(a, sizeof a, "Deleting");
+    else if (act == 'N') snprintf(a, sizeof a, "Making folder");
+    else snprintf(a, sizeof a, "Renaming");
+    int bar = act == 'S' && save_bytes(s, s->disk_type) > 0 ? 0 : -1; // sounds to write: the bar, empty
+    if (bar == 0) { // the page under the box, kept for the bar's frames
+        memcpy(saving.page, u->px, sizeof saving.page);
+        saving.have_page = 1;
+        snprintf(saving.what, sizeof saving.what, "%s", a);
+    }
+    busy_box(u, a, bar);
+    ui_wake(u, 1);
+}
+
+static void disk_frame_in(struct os *s, struct ui *u, const struct input *in);
+
+// A load Sample Select started: once its questions are answered and it is done (or cancelled), back
+// to Sample Select. Left on LOAD, B1 there is <New> and asks "Start a new project?".
 void disk_frame(struct os *s, struct ui *u, const struct input *in) {
+    int busy = s->disk_ask || s->disk_pending;
+    disk_frame_in(s, u, in);
+    s->disk_hold = 0;
+    if (s->disk_from_select && s->screen == OS_DISK && busy && !s->disk_ask && !s->disk_pending && !s->imp) {
+        s->disk_from_select = 0;
+        s->screen = OS_BROWSER;
+        ui_wake(u, 1);
+    }
+}
+
+static void disk_frame_in(struct os *s, struct ui *u, const struct input *in) {
     if (export_progress(s, u)) return;
-    if (s->disk_pending) { // drawn "Working..." last frame: now it happens
+    if (s->disk_pending && s->disk_hold) ui_wake(u, 1); // not drawn yet: "Working..." first, then the load
+    else if (s->disk_pending) { // drawn "Working..." last frame: now it happens
         int a = s->disk_pending;
         s->disk_pending = 0;
         long long bytes = a == 'S' ? save_bytes(s, s->disk_type) : 0;
@@ -2396,26 +2596,50 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
             return;
         }
         if (input_down(in, IN_B2) && s->disk_ask == 'W' && has_autoload(s)) { // <Autoload>: as at power-on
-            disk_new_project(s);
-            disk_autoload(s);
-            infx_power_on(s); // Input Effects start off, as at power-on
+            int ok = disk_autoload(s) == 0;
+            if (ok) {
+                infx_power_on(s);
+                s->disk_last_saved[DISK_PROJECT][0] = 0;
+                os_set_program(s, 0);
+            }
             s->disk_ask = 0;
-            os_toast(s, u, "Autoload project loaded");
+            char msg[48];
+            if (ok && s->missing_sounds) snprintf(msg, sizeof msg, "Autoload: %d WAV%s missing", s->missing_sounds, s->missing_sounds == 1 ? "" : "s");
+            else snprintf(msg, sizeof msg, "%s", ok ? "Autoload project loaded" : "Could not load autoload");
+            os_toast(s, u, msg);
             lcd_rule(u, BOTTOM_ROW, 0);
             return;
         }
+        if (input_down(in, IN_B2) && s->disk_ask == 'C') { // <No Clear>: loaded as with Clear all NO
+            s->disk_ask = 0;
+            load_item_kept(s);
+        }
         if (input_down(in, IN_B3) && s->disk_ask == 'C') { // Clear all, then the load
-            disk_clear_all(s);
-            s->disk_ask = 0, s->disk_pending = 'L';
+            // Native loaders can wait until the incoming data is ready before clearing.
+            int t = s->disk_type;
+            int staged = t == DISK_PROJECT || t == DISK_PROGRAM || t == DISK_SEQFILE || is_sound(t);
+            if (!staged) disk_clear_all(s);
+            s->disk_ask = 0, s->disk_pending = staged ? 'C' : 'L';
         } else if (input_down(in, IN_B3)) s->disk_pending = s->disk_ask == 'P' || s->disk_ask == 'O' ? 'L' : s->disk_ask, s->disk_ask = 0;
-        lcd_text(u, 0, KEY_ROW, s->disk_ask == 'P' ? "<Cancel>" : "<No>");
+        if (!s->disk_ask) { // answered: no question left to draw (it read "Replace <name>?" all through the load)
+            lcd_rule(u, TITLE_ROW, "Save/Load");
+            lcd_rule(u, BOTTOM_ROW, 0);
+            draw_pending(s, u);
+            ui_wake(u, 1);
+            return;
+        }
+        lcd_text(u, 0, KEY_ROW, s->disk_ask == 'P' || s->disk_ask == 'C' ? "<Cancel>" : "<No>");
+        if (s->disk_ask == 'C') lcd_text(u, 9, KEY_ROW, "<No Clear>");
         if (s->disk_ask == 'P' && s->disk_type != DISK_ARP) lcd_text(u, 9, KEY_ROW, "<To Empty>");
         if (s->disk_ask == 'W' && has_autoload(s)) lcd_text(u, 7, KEY_ROW, "<Autoload>");
         lcd_text(u, 21, KEY_ROW, "<Yes>");
         lcd_rule(u, TITLE_ROW, "Save/Load");
         char q[48];
-        if (s->disk_ask == 'D') snprintf(q, sizeof q, "Delete %.16s?", s->disk_files[s->disk_file]);
-        else if (s->disk_ask == 'P' && s->disk_type == DISK_ARP) snprintf(q, sizeof q, "Load into USER %d?", s->disk_which + 1);
+        if (s->disk_ask == 'D') {
+            char visible[17];
+            display_name(s, s->disk_file, visible, 16);
+            snprintf(q, sizeof q, "Delete %s?", visible);
+        } else if (s->disk_ask == 'P' && s->disk_type == DISK_ARP) snprintf(q, sizeof q, "Load into USER %d?", s->disk_which + 1);
         else if (s->disk_ask == 'P') snprintf(q, sizeof q, "Load into Program %02d?", s->disk_which + 1);
         else if (s->disk_ask == 'O') snprintf(q, sizeof q, "Replace Seq %02d?", s->disk_which + 1);
         else if (s->disk_ask == 'C') snprintf(q, sizeof q, "Clear all, then load?");
@@ -2424,8 +2648,8 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
         lcd_center(u, 6, q);
         if (s->disk_ask == 'D') lcd_center(u, 8, "This cannot be undone");
         if (s->disk_ask == 'C') {
-            lcd_center(u, 8, "Programs, sounds, sequences");
-            lcd_center(u, 9, "and songs are cleared");
+            lcd_center(u, 8, "Yes clears all programs,");
+            lcd_center(u, 9, "sounds, sequences & songs");
         }
         if (s->disk_ask == 'W') {
             lcd_center(u, 8, "Everything in memory is");
@@ -2437,7 +2661,7 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
         else if (s->disk_ask == 'P') { // which program, and that what is there goes
             snprintf(q, sizeof q, "%02d-%.16s", s->disk_which + 1, s->programs[s->disk_which].name);
             lcd_center(u, 7, q);
-            lcd_center(u, 9, "Data will be cleared");
+            lcd_center(u, 9, "Replaces this program");
         }
         lcd_rule(u, BOTTOM_ROW, 0);
         ui_wake(u, 1);
@@ -2686,7 +2910,7 @@ void disk_frame(struct os *s, struct ui *u, const struct input *in) {
         if (s->disk_cursor == DF_NAME) {
             char one[2] = {nm[s->disk_pos], 0};
             lcd_inverse(u, col + s->disk_pos, row, one);
-            lcd_text(u, 0, row + 1, "Wheel letter -/+ move ERASE");
+            lcd_text(u, 0, row + 1, "Wheel ABC  -/+ move  ERASE");
         }
     } else if (m == DISK_SAVE && s->disk_type == DISK_AUTOLOAD) {
         lcd_text(u, 0, 8, "Saves this project to");
@@ -2727,24 +2951,5 @@ folder_row:
         lcd_text(u, 0, 13, v);
     }
     lcd_rule(u, BOTTOM_ROW, 0);
-    if (s->disk_pending) { // what is about to happen, plainly, while it does
-        static const char *const WHAT[DISK_TYPES] = {"project", "program", "sample", "settings", "autoload", "FX chain", "arp pattern",
-                                                     "track FX", "S600 osc", ".SND", "XPM program", "sequence", "MIDI file", "2000XL file", "2000XL program", "2000XL project", "MPC file", "MPC program", "MPC project", "", "", "", ""};
-        char a[40];
-        int act = s->disk_pending;
-        if (act == 'E') snprintf(a, sizeof a, "Starting export");
-        else if (act == 'S') snprintf(a, sizeof a, "Saving %s", WHAT[s->disk_type]);
-        else if (act == 'L') snprintf(a, sizeof a, "Loading %s", WHAT[s->disk_type]);
-        else if (act == 'D') snprintf(a, sizeof a, "Deleting");
-        else if (act == 'N') snprintf(a, sizeof a, "Making folder");
-        else snprintf(a, sizeof a, "Renaming");
-        int bar = act == 'S' && save_bytes(s, s->disk_type) > 0 ? 0 : -1; // sounds to write: the bar, empty
-        if (bar == 0) { // the page under the box, kept for the bar's frames
-            memcpy(saving.page, u->px, sizeof saving.page);
-            saving.have_page = 1;
-            snprintf(saving.what, sizeof saving.what, "%s", a);
-        }
-        busy_box(u, a, bar);
-        ui_wake(u, 1);
-    }
+    draw_pending(s, u);
 }

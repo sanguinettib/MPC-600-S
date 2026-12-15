@@ -449,7 +449,7 @@ void s600_frame(struct os *s, struct ui *u, const struct input *in) {
 
     draw_keys6(u, s);
     if (in->shift) { // held: B3 turns Edit All Pads on or off
-        lcd_fill(u, 0, KEY_ROW * CELL_H, UI_W, CELL_H, LCD_BG);
+        lcd_clear_keys(u);
         lcd_text(u, 17, KEY_ROW, "<AllPads>");
     }
     char title[LCD_COLS + 8];
@@ -459,7 +459,7 @@ void s600_frame(struct os *s, struct ui *u, const struct input *in) {
     lcd_rule(u, TITLE_ROW, title);
     if (!pad->s) {
         lcd_center(u, 6, "Empty pad");
-        lcd_center(u, 8, "SAMPLE SELECT loads WAV");
+        lcd_center(u, 8, "SAMPLE SELECT: WAV, SND");
         lcd_rule(u, BOTTOM_ROW, s->edit_all ? "ALL PADS" : 0);
         return;
     }

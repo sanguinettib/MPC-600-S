@@ -70,7 +70,7 @@
   <div class="line">MIDI PRODUCTION CENTER</div>
   <div class="rule"></div>
   <div class="model">MPC 600 S</div>
-  <div class="ver">LA Version 2.2A &middot; for the Akai MPC Sample</div>
+  <div class="ver">LA Version 2.2J &middot; for the Akai MPC Sample</div>
   <div class="book">Operator&rsquo;s Manual</div>
   <div class="by">Copyright 1987&ndash;2027</div>
 </section>
@@ -106,7 +106,7 @@
 <p>It runs from the SD card. Nothing is flashed to the MPC Sample, and the original Akai software is left untouched: remove the card and the MPC Sample starts as it came.</p>
 
 <h2>Installing and Starting</h2>
-<p>The MPC 600 S comes as a zip named with its version (for example <strong>MPC-600-S-OS-v2.2A.zip</strong>; <strong>mpc-os.zip</strong> when built from the source), an autorun package for the MPC Sample&rsquo;s SD card:</p>
+<p>The MPC 600 S comes as a zip named with its version (for example <strong>MPC-600-S-OS-v2.2J.zip</strong>; <strong>mpc-os.zip</strong> when built from the source), an autorun package for the MPC Sample&rsquo;s SD card:</p>
 <ol>
   <li>Unzip it. Copy the <span class="lcd">autorun</span> folder inside to the top level of an SD card (FAT32 or exFAT), its name and files unchanged.</li>
   <li>With the MPC Sample off, put the card in and turn it on. The MPC Sample starts as usual; a few seconds later the MPC 600 S takes over the screen. The title screen shows the version, then the main sequence page.</li>
@@ -148,10 +148,10 @@
 <h3>Page Buttons Count a Whole Press</h3>
 <p>The buttons that open pages (<span class="key">KNOB FX</span>, <span class="key">PAD FX</span>, <span class="key">MUTE</span> pressed alone, <span class="key">LEVELS</span>, <span class="key">LOOP</span>, <span class="key">CHOP</span>, <span class="key">SAMPLE SELECT</span>, <span class="key">SEQ</span>, <span class="key">SAMPLE REC</span> and <span class="key">PAD BANK</span>) act when the button comes back up, and only after a whole press: down, then up, held between 12 ms and 4 seconds. The panel can send a button message nobody pressed; a lone one is ignored, so pages do not open by themselves. Anywhere, a release with no press before it is ignored, and a tap of <span class="key">ERASE</span> shorter than 12 ms (quicker than a finger) does not open the Erase page. Buttons that are held or keep time (<span class="key">SHIFT</span>, <span class="key">SAMPLE</span>, <span class="key">ERASE</span> held with pads, <span class="key">NOTE REPEAT</span>, <span class="key">B1</span>&ndash;<span class="key">B3</span>, <span class="key">&minus;</span>/<span class="key">+</span> and the transport) still act the moment they are pressed.</p>
 <h3>Pressing a Page&rsquo;s Button Again</h3>
-<p>On every page, pressing the button that opened it again puts the cursor back on the page&rsquo;s first field (on a few pages, on the field you will want most, such as Effect # on Input Effects).</p>
+<p>On many pages, pressing the button that opened it again puts the cursor back on the page&rsquo;s first field (on a few pages, on the field you will want most, such as Effect # on Input Effects).</p>
 
 <h2>Help</h2>
-<p>Press <span class="key">SHIFT + SAMPLE REC</span> on any page to see that page&rsquo;s help, and <span class="key">SHIFT + SEQ REC</span> to see its second page. Where there are more, <span class="key">B1 &lt;Prev&gt;</span> and <span class="key">B3 &lt;Next&gt;</span> turn the pages and <span class="key">B2 &lt;Exit&gt;</span> goes back. The help tells you what the page does, the keys you cannot see (the <span class="key">SHIFT</span> combinations), and tips. A small helper stands at the side of the help pages, tapping her foot and pointing at the text with her stick.</p>
+<p>Press <span class="key">SHIFT + SAMPLE REC</span> on a page with help to see its first page, and <span class="key">SHIFT + SEQ REC</span> to see its second page. Where there are more, <span class="key">B1 &lt;Prev&gt;</span> and <span class="key">B3 &lt;Next&gt;</span> turn the pages and <span class="key">B2 &lt;Exit&gt;</span> goes back. The help tells you what the page does, the keys you cannot see (the <span class="key">SHIFT</span> combinations), and tips. A small helper stands at the side of the help pages, tapping her foot and pointing at the text with her stick.</p>
 <p>The main sequence page has no help: there, the same two buttons move the play position back and forward a bar.</p>
 {{shot:help|A help page}}
 
@@ -175,7 +175,7 @@
   <tr><th>Button</th><th>Alone</th><th>With SHIFT</th></tr>
   <tr><td class="key">SEQ</td><td>The main sequence page</td><td>Step Edit</td></tr>
   <tr><td class="key">SAMPLE</td><td>The sound&rsquo;s settings (or the S600 pages on an S600 program)</td><td>Program Config</td></tr>
-  <tr><td class="key">SAMPLE SELECT</td><td>Load WAV files</td><td>Save/Load, ready to save the pad&rsquo;s sound</td></tr>
+  <tr><td class="key">SAMPLE SELECT</td><td>Load files: every file is listed; WAV and .SND load onto the pad, any other file (XPM, PGM, project, sequence, MIDI) loads through LOAD, its questions first, then back to Sample Select</td><td>Save/Load, ready to save the pad&rsquo;s sound</td></tr>
   <tr><td class="key">SAMPLE REC</td><td>Sample New Sound, then Audiotrack Record, Convert Sample, Stems</td><td>Help (main page: back a bar)</td></tr>
   <tr><td class="key">SEQ REC</td><td>Arm recording: OVERDUB, REC, off</td><td>Help page 2 (main page: on a bar)</td></tr>
   <tr><td class="key">PLAY</td><td>Play from the start; pressed again while playing, back to the start</td><td>Continue from where it stopped</td></tr>
@@ -185,7 +185,7 @@
   <tr><td class="key">LEVELS</td><td>16 Levels: Velocity, Tune, off</td><td>The 16 Levels page</td></tr>
   <tr><td class="key">LOOP</td><td>The Loop page</td><td>Reverse on or off</td></tr>
   <tr><td class="key">CHOP</td><td>Zone Assign</td><td>Note On on or off</td></tr>
-  <tr><td class="key">MUTE</td><td>Track Mute</td><td>Unmute all tracks</td></tr>
+  <tr><td class="key">MUTE</td><td>Tap for Track Mute. Hold to mute with the pads and release to return.</td><td>Unmute all tracks</td></tr>
   <tr><td class="key">PAD FX</td><td>Print Effects</td><td></td></tr>
   <tr><td class="key">KNOB FX</td><td>Input Effects</td><td></td></tr>
   <tr><td class="key">ERASE</td><td>Tap: the Erase page (B2 &lt;Clear Sq&gt;: a sequence as new). Hold with pads while playing: erase those notes, several pads at once. Naming: take out a letter</td><td>Copy Events (COPY, as printed on the panel). Naming: clear the name</td></tr>
@@ -193,7 +193,7 @@
 <h3>SHIFT + Pads</h3>
 <table>
   <tr><th class="n">Pad</th><th>Function</th><th class="n">Pad</th><th>Function</th></tr>
-  <tr><td class="n">1</td><td>Full Level on/off</td><td class="n">9</td><td>Track Mixer (again: USB Indiv Out)</td></tr>
+  <tr><td class="n">1</td><td>Full Level on/off</td><td class="n">9</td><td>Mixer (pads, tracks, USB Indiv Out)</td></tr>
   <tr><td class="n">2</td><td>Half the sequence (asks first)</td><td class="n">10</td><td>Timing Correct on/off</td></tr>
   <tr><td class="n">3</td><td>Double the sequence (asks first)</td><td class="n">11</td><td>Resample</td></tr>
   <tr><td class="n">4</td><td>Count-in on/off</td><td class="n">12</td><td>Song</td></tr>
@@ -206,7 +206,7 @@
 <h2>Playing the Pads</h2>
 <p>Pads play the active track&rsquo;s program, through that track&rsquo;s mixer channel. <strong>Full Level</strong> (<span class="key">SHIFT + Pad 1</span>) plays every hit at full velocity.</p>
 <h3>16 Levels</h3>
-<p><span class="key">LEVELS</span> lays one sound across the 16 pads: <strong>Velocity</strong> (pad 1 softest to pad 16 hardest), then <strong>Tune</strong> (a chromatic scale, the root pad playing the sound&rsquo;s own pitch), then off. <span class="key">SHIFT + LEVELS</span> opens its page, where you choose the type, the sound and the root (A08 by default). In Tune, <span class="key">PAD BANK</span> reaches further up and down: 128 tunings in all.</p>
+<p><span class="key">LEVELS</span> lays one sound across the 16 pads: <strong>Velocity</strong> (pad 1 softest to pad 16 hardest), then <strong>Tune</strong> (a chromatic scale, the root pad playing the sound&rsquo;s own pitch), then off. <span class="key">SHIFT + LEVELS</span> opens its page, where you choose the type, the sound and the root (A08 by default). In Tune, <span class="key">PAD BANK</span> reaches further up and down: 128 tunings in all. On a MIDI track (or with Local Mode off) the levels go out over MIDI: Velocity sends the sound&rsquo;s note at 16 velocities, Tune sends its note moved a semitone a pad from the root.</p>
 
 <!-- ===================================================================================== -->
 <h1 class="chapter" id="ch3"><small>Chapter 3</small>Recording Sequences</h1>
@@ -214,7 +214,7 @@
 <h2>The Main Page</h2>
 <p><span class="key">SEQ</span> opens the main page: <strong>Play/Record</strong> at the top (sequence, tempo, bars, time signature, loop) and <strong>Track Data</strong> under it (track, type, on/off, MIDI channel, velocity %, program). The <span class="lcd">Now:</span> line shows the position as bar.beat.tick.</p>
 <p><strong>Now</strong> is a field too: move the cursor onto it (it is last after Pgm; on the 2000XL layout, after the sequence). Stopped, the wheel moves it a beat at a time (a tick at a time turned fine), and <span class="key">&minus;</span> and <span class="key">+</span> a bar. <span class="key">PLAY</span> still starts at the beginning; <span class="key">SHIFT + PLAY</span> starts at Now, so with <span class="key">SEQ REC</span> armed it records from there.</p>
-<p>The knobs are labelled at the bottom: <span class="key">K1</span> the track, <span class="key">K2</span> the tempo (whole BPM), <span class="key">K3</span> the track&rsquo;s program. The slider steps through the tracks. <span class="key">B1</span> turns the track on or off; <span class="key">B2</span> and <span class="key">B3</span> step to the track before and after. <span class="key">SHIFT + B1</span> <strong>solos</strong> the active track: while any track is soloed, only the soloed tracks are heard (press it again to take the solo off; it is the same solo as the mixer&rsquo;s). <span class="key">SHIFT + B3</span> opens Copy Sequence (Chapter 6). Hold <span class="key">SHIFT</span> and the key labels change to show these: B1 reads <span class="lcd">&lt;Solo&gt;</span> (dark while the track is soloed), B2 <span class="lcd">&lt;Rename&gt;</span>, B3 <span class="lcd">&lt;Copy&gt;</span>.</p>
+<p>The knobs are labelled at the bottom: <span class="key">K1</span> the track, <span class="key">K2</span> the tempo (whole BPM), <span class="key">K3</span> the track&rsquo;s program. The slider steps through the tracks once it reaches the active one (it catches up, so a slider resting elsewhere never jumps the track; after <span class="key">B2</span>/<span class="key">B3</span> or <span class="key">K1</span> change the track, it catches up again). <span class="key">B1</span> turns the track on or off; <span class="key">B2</span> and <span class="key">B3</span> step to the track before and after. <span class="key">SHIFT + B1</span> <strong>solos</strong> the active track: while any track is soloed, only the soloed tracks are heard (press it again to take the solo off; it is the same solo as the mixer&rsquo;s). <span class="key">SHIFT + B3</span> opens Copy Sequence (Chapter 6). Hold <span class="key">SHIFT</span> and the key labels change to show these: B1 reads <span class="lcd">&lt;Solo&gt;</span> (dark while the track is soloed), B2 <span class="lcd">&lt;Rename&gt;</span>, B3 <span class="lcd">&lt;Copy&gt;</span>.</p>
 <p>With <strong>Tempo Source: MASTER</strong> (MIDI Settings) the BPM field reads <span class="lcd">(MST)</span> instead of <span class="lcd">(SEQ)</span>: it shows and sets the master tempo, which every sequence plays at.</p>{{shot:main_solo|The main page with SHIFT held: B1 &lt;Solo&gt;, the track soloed}}
 <h3>Renaming</h3>
 <p>Put the cursor on <strong>Seq</strong>, <strong>Trk</strong> or <strong>Pgm</strong> and press <span class="key">SHIFT + B2</span> to rename the sequence, the track or the track&rsquo;s program. The wheel sets the highlighted letter, <span class="key">&minus;</span> and <span class="key">+</span> move along the name (up to 16 letters), <span class="key">ERASE</span> takes out a letter and <span class="key">SHIFT + ERASE</span> the whole name, <span class="key">B3 &lt;OK&gt;</span> keeps it and <span class="key">B1 &lt;Cancel&gt;</span> leaves the old name. A MIDI track&rsquo;s Pgm is a program number, so it has no name to change.</p>
@@ -587,7 +587,7 @@
 <ul>
   <li><strong>Type a song with the pads.</strong> Pad A01 adds sequence 1, A02 sequence 2, B01 sequence 17 and so on. Each goes in at the selected step and the selection moves on.</li>
   <li>The wheel and <span class="key">&minus;</span>/<span class="key">+</span> change the selected step&rsquo;s sequence or Reps; on <span class="lcd">(end)</span> the wheel adds a step.</li>
-  <li><span class="key">B1 &lt;Delete&gt;</span> removes a step, <span class="key">B2 &lt;Insert&gt;</span> adds another of the selected step.</li>
+  <li><span class="key">B1 &lt;Del&gt;</span> removes a step, <span class="key">B2 &lt;Insert&gt;</span> adds another of the selected step.</li>
   <li><span class="key">SHIFT + B2 &lt;Rename&gt;</span> (B2 reads &lt;Rename&gt; while SHIFT is held) names the song: the wheel sets the letter, <span class="key">&minus;</span>/<span class="key">+</span> move along it, <span class="key">ERASE</span> takes a letter off (<span class="key">SHIFT + ERASE</span> the whole name), <span class="key">B3 &lt;OK&gt;</span> keeps it, <span class="key">B1 &lt;Cancel&gt;</span> leaves it. The name shows at the top of the page (Song01 to Song20 until named) and is saved with the project, and in an MPC 2000XL .ALL.</li>
   <li><span class="key">PLAY</span> on this page plays the song from the selected step.</li>
   <li><span class="key">B3 &lt;Convert&gt;</span> makes the whole song into one sequence, in the first empty one. It asks <span class="lcd">Convert to Sequence nn?</span> first: <span class="key">&lt;Convert&gt;</span> again to go ahead, <span class="key">&lt;Cancel&gt;</span> to leave it. Undo takes it back.</li>
@@ -1013,7 +1013,24 @@
   <tr><td>REGIONS</td><td>1 to 32 equal zones; each start can then be moved.</td></tr>
   <tr><td>TRANSIENT</td><td>A zone at every drum hit, found at once: made for drum breaks. Kicks, snares, hats and ghost notes each get a zone, starting a millisecond before the hit on a zero crossing, so it plays clean and tight.</td></tr>
 </table>
-<p>Then <span class="key">&lt;Do It&gt;</span> assigns them to a new program or to empty banks, in order, one-shot, with a mute group.</p>
+<p>Then <span class="key">&lt;Do It&gt;</span> asks where they go: a new program or empty banks, in order, one-shot, with a mute group.</p>
+<h3>Hearing and editing the zones before they go</h3>
+<p>While it asks, the pads play the zones: pad 1 the first, pad 2 the second, on through the banks with <span class="key">PAD BANK</span>. A line follows the zone as it plays, and the zone played is drawn solid. <span class="key">B1 &lt;Cancel&gt;</span>, <span class="key">B2 &lt;Edit&gt;</span>, <span class="key">B3 &lt;Do It&gt;</span>.</p>
+<p><span class="key">B2 &lt;Edit&gt;</span> opens <strong>Edit Zones</strong>:</p>
+<table>
+  <tr><th>Control</th><th>What it does</th></tr>
+  <tr><td>Pads</td><td>Play a zone and pick it</td></tr>
+  <tr><td><strong>Zone</strong></td><td>Picks a zone with the wheel</td></tr>
+  <tr><td><span class="key">K1</span> / <strong>Start</strong></td><td>The zone&rsquo;s start, from the zone before&rsquo;s start to its own end; the first zone&rsquo;s too, to leave out a lead-in</td></tr>
+  <tr><td><span class="key">K2</span> / <strong>End</strong></td><td>The zone&rsquo;s end, which is where the next one starts; on the last zone, where it ends, to leave out a tail</td></tr>
+  <tr><td>Wheel</td><td>Moves Start or End 1 ms per click, or 10 ms with <span class="key">SHIFT</span>. In both VALUE and FIELD, push the wheel to change fields.</td></tr>
+  <tr><td><span class="key">B1 &lt;Delete&gt;</span></td><td>Takes the zone&rsquo;s start out: it joins the zone before</td></tr>
+  <tr><td><span class="key">B2 &lt;Insert&gt;</span></td><td>Splits the zone in two at its middle; the new zone is picked, ready to move</td></tr>
+  <tr><td><span class="key">SHIFT + B1</span> / <span class="key">SHIFT + B2</span></td><td>Zoom in / out (x2 a press, shown by the pad&rsquo;s name), centred on the Start or End the cursor is on; zoomed, <span class="key">K1</span> and <span class="key">K2</span> turn finer, a 127th of the view a step</td></tr>
+  <tr><td><span class="key">B3 &lt;Done&gt;</span></td><td>Back to where they go</td></tr>
+</table>
+<p>The knobs catch up, as everywhere: each takes over once it reaches where the point is.</p>
+{{shot:zones_edit|Edit Zones: K1 the zone&rsquo;s start, K2 its end}}
 <h3>TRANSIENT</h3>
 <ul>
   <li><strong>Sensitivity</strong> (1&ndash;10, 5 to start): higher finds softer hits, such as ghost notes and quiet hats; lower keeps only the main hits. The zones are found again as you turn it, and the count shows above.</li>
@@ -1023,7 +1040,7 @@
 </ul>
 {{shot:zones_transient|Zone Assign, TRANSIENT: a zone at every hit of a break}}
 <h2>Print Effects</h2>
-<p><span class="key">PAD FX</span> prints one effect onto a pad&rsquo;s sound: reverb on a snare, delay on a hat. Choose a Category (ASR-10, Reverb, EQ, Delay, Modulation, Drive/Dyn, Amp), then the Effect. Category only chooses which effects the Effect field steps through: turning it never changes the effect already picked, so you can look through another category and come back; <span class="key">K1</span>&ndash;<span class="key">K3</span> set its controls; Tail is AUTO or a time. <span class="key">&lt;Play&gt;</span> previews; <span class="key">&lt;Print&gt;</span> replaces the pad&rsquo;s sound, keeping the original in memory. The EQ category includes curves for kick, snare, hi-hat, clap, tom and 808. An ASR-10 effect has more than three controls: <span class="key">SHIFT + B2</span>/<span class="key">SHIFT + B3</span> page through them, three at a time.</p>
+<p><span class="key">PAD FX</span> prints one effect onto a pad&rsquo;s sound: reverb on a snare, delay on a hat. Choose a Category (Reverb, EQ, Delay, Modulation, Drive/Dyn, Amp), then the Effect. Category only chooses which effects the Effect field steps through: turning it never changes the effect already picked, so you can look through another category and come back; <span class="key">K1</span>&ndash;<span class="key">K3</span> set its controls; Tail is AUTO or a time. <span class="key">&lt;Play&gt;</span> previews; <span class="key">&lt;Print&gt;</span> replaces the pad&rsquo;s sound, keeping the original in memory. The EQ category includes curves for kick, snare, hi-hat, clap, tom and 808. An ASR-10 effect has more than three controls: <span class="key">SHIFT + B2</span>/<span class="key">SHIFT + B3</span> page through them, three at a time.</p>
 {{shot:print_fx|Print Effects}}
 
 <!-- ===================================================================================== -->
@@ -1056,13 +1073,20 @@
 <!-- ===================================================================================== -->
 <h1 class="chapter" id="ch14"><small>Chapter 14</small>The Mixer and Effects</h1>
 
-<h2>The Track Mixer</h2>
-<p><span class="key">SHIFT + Pad 9</span> opens the track mixer: 16 strips a bank (<span class="key">PAD BANK</span> for the next). <strong>Picking a track</strong>: press a pad (pad 1 is the first strip of the bank on screen, pad 2 the second, and so on), or press <span class="key">&minus;</span>/<span class="key">+</span> for the track before or after; they carry on into the next bank (A16, then B17), so any track can be reached from any other. The selected track shows on the <strong>Trk:</strong> line. The slider sets its level (catching up), the wheel its pan; <span class="key">K1</span>&ndash;<span class="key">K3</span> its EQ gains. <span class="key">B1</span> Mute, <span class="key">B2</span> Solo, <span class="key">B3 &lt;FX&gt;</span> opens FX Sends, and <span class="key">SHIFT + B3</span> there opens the channel&rsquo;s Insert Effects. Hidden: <span class="key">SHIFT + B1</span> resets every EQ, <span class="key">SHIFT + B2</span> turns MIDI CC control on and off, <span class="key">SHIFT + B3 &lt;EQ&gt;</span> opens the track&rsquo;s EQ page.</p>
+<p><strong>Fork edition.</strong> The public build includes the MPC 600 S effects. References in this chapter to ASR-10 programs, categories and the ASR-10 display describe an optional upstream build.</p>
+<h2>Choosing a mixer</h2>
+<p>Press <span class="key">SHIFT + Pad 9</span> to open the mixer. On drum programs it opens on the selected pad&rsquo;s bank, even after using the track mixer. Repeat the shortcut to go from pads to tracks to USB Indiv Out and back. MIDI, S600 and S600 MULTI skip the pad mixer. Check the highlighted <strong>Pad</strong> or <strong>Trk</strong> before moving a control.</p>
+<h3>Pad mixer</h3>
+<p>Hit a pad to select and play it, even while moving the slider or knobs. Use the slider for its volume and the wheel for pan. If you hit another pad mid-move, you hear it at its saved level. B1 mutes and B2 solos the pad. With V2.2 routing, K1 to K3 add the pad&rsquo;s own sends to the track sends. Saving a program keeps these pad settings.</p>
+{{shot:mixer_pads|Pad mixer}}
+<h3>Track mixer</h3>
+<p>Press a pad to select one of the sixteen tracks in the bank. PAD BANK advances a bank. The minus and plus keys step across banks. The slider sets track level and the wheel sets pan. B1 mutes the track and B2 solos it.</p>
+<p>With V2.2 routing K1 to K3 adjust sends A to C. B3 switches between sends and EQ. With CLASSIC routing the knobs adjust EQ and B3 opens FX Sends. From there SHIFT + B3 opens Insert Effects. On the mixer SHIFT + B1 asks to reset the displayed sends or EQ, SHIFT + B2 toggles MIDI CC control and SHIFT + B3 opens track EQ.</p>
 {{shot:mixer|The track mixer}}
 <p>Each track&rsquo;s <strong>EQ</strong> is a three-band, either <strong>1073</strong> (stepped frequencies) or <strong>4000 E</strong> (any frequency, with mid Q). Flat or off is a true bypass.</p>
 
 <h2>USB Individual Outs</h2>
-<p>The MPC 600 S can send eight channels to a computer over USB instead of the stereo main mix, for recording pads or tracks on their own tracks in a DAW. Press <span class="key">SHIFT + Pad 9</span> on the track mixer (that is, twice) for <strong>USB Indiv Out</strong>; again for the mixer. The page is taken from the MPC3000&rsquo;s All Mix Data (Mixer, 3).</p>
+<p>The MPC 600 S can send eight channels to a computer over USB instead of the stereo main mix, for recording pads or tracks on their own tracks in a DAW. Press <span class="key">SHIFT + Pad 9</span> on the track mixer for <strong>USB Indiv Out</strong>; again for the mixer. The page is taken from the MPC3000&rsquo;s All Mix Data (Mixer, 3).</p>
 <table>
   <tr><th>Field</th><th>Does</th></tr>
   <tr><td>USB Outs</td><td><strong>ON</strong> makes the MPC&rsquo;s USB audio device (<strong>MPC Sample</strong>) eight channels to the computer instead of two. USB audio and MIDI stop for a couple of seconds while the port changes. The setting is kept, and the eight come back at power-on; off (or leaving the MPC 600 S), it is stereo again. <span class="lcd">ON (no USB)</span>: the port could not be changed.</td></tr>
@@ -1083,21 +1107,21 @@
 <p>Across the top are three tabs, the page&rsquo;s three <strong>views</strong>. Pressing <span class="key">KNOB FX</span> again goes to the next view; so does turning the wheel with the cursor on the tabs.</p>
 <table>
   <tr><th>View</th><th>Rows</th><th>What it is for</th></tr>
-  <tr><td>TRACK/SEND</td><td>SEND A, B, C</td><td>Three send effects shared by every track. On the mixer, <span class="key">K1</span>, <span class="key">K2</span> and <span class="key">K3</span> set the selected track&rsquo;s send to A, B and C. Only what the effect adds comes back, so a send of 0 is silence and the track is never doubled. <span class="key">B3 &lt;Mixer&gt;</span> goes to the mixer.</td></tr>
+  <tr><td>TRACK/SEND</td><td>SEND A, B, C</td><td>Three send effects shared by every track. On the mixer, <span class="key">K1</span>, <span class="key">K2</span> and <span class="key">K3</span> set sends A, B and C for the selected pad or track. Only what the effect adds comes back, so a send of 0 is silence and the track is never doubled. <span class="key">B3 &lt;Mixer&gt;</span> opens the pad mixer for drum programs and the track mixer for MIDI and S600.</td></tr>
   <tr><td>INSERT</td><td>8 rows</td><td>Effects in one track&rsquo;s (or one pad&rsquo;s) path, in series, before the fader. Each row has a TRACK/PAD column and an EFFECT column. <strong>MODE</strong> at the top chooses whether new rows go <strong>TO TRACK</strong> or <strong>TO PAD</strong>.</td></tr>
   <tr><td>INPUT</td><td>FX 1&ndash;3</td><td>A chain on the audio input, heard through Input Thru and recorded. <strong>FX</strong> turns the chain on; <strong>INPUT</strong> picks the source; an INST input adds <strong>GAIN</strong> and <strong>BRIGHT</strong>.</td></tr>
 </table>
-{{shot:effects_asr|The Effects page, TRACK/SEND view: an ASR-10 effect on SEND A, its controls in the bottom half}}
+{{shot:effects_bus|The Effects page with SEND A selected}}
 <h3>Two Halves</h3>
 <p>Each view is split in two halves. The <strong>top half</strong> is where effects are chosen: CATEGORY, then a row for each send, insert or input slot with its EFFECT. The <strong>bottom half</strong> holds the controls of the row picked (marked <span class="lcd">&gt;</span>). The wheel stays in its half, so getting from one row to the next never means stepping through a whole effect&rsquo;s controls.</p>
 <ul>
   <li><span class="key">B2</span> switches halves. In the top half it reads <span class="lcd">&lt;Params&gt;</span> and goes down to the picked row&rsquo;s controls; in the bottom half it reads <span class="lcd">&lt;Effect&gt;</span> and goes back up. A row with no effect says <span class="lcd">NO EFFECT: NOTHING TO SET</span>.</li>
   <li>Turning <span class="key">K1</span>&ndash;<span class="key">K3</span> also takes the cursor to the bottom half: the knobs always set the controls shown.</li>
   <li>Pushing the wheel goes to the next field, <span class="key">SHIFT</span> + push to the one before. In the top half that is the CATEGORY of each row and then its EFFECT, row after row; in the bottom half, each control in turn, the pages included, back round to the first.</li>
-  <li>An effect with more than three controls (every ASR-10 effect) shows them three at a time: <span class="key">SHIFT + B2</span> and <span class="key">SHIFT + B3</span> turn the page, shown as <span class="lcd">1/4</span> by the controls&rsquo; heading. The whole page is in the one font, a field a row: nothing is drawn smaller to fit. (With the ASR-10 effects and ASR-10 Look on, in the ASR-10&rsquo;s letters.)</li>
+  <li>An effect with more than three controls shows them three at a time: <span class="key">SHIFT + B2</span> and <span class="key">SHIFT + B3</span> turn the page, shown as <span class="lcd">1/4</span> by the controls&rsquo; heading. The whole page is in the one font, a field a row: nothing is drawn smaller to fit. (With the ASR-10 effects and ASR-10 Look on, in the ASR-10&rsquo;s letters.)</li>
 </ul>
 <h3>Category and Effect</h3>
-<p><strong>CATEGORY</strong> sits at the top of every view: ASR-10, then the MPC 600 S&rsquo;s own Reverb, EQ, Delay, Modulation, Drive/Dyn and Amp. It is only a filter: it chooses which effects the next EFFECT turn steps through, and never changes an effect already chosen. So SEND A can be an ASR-10 reverb and SEND B a delay of ours. When the cursor moves to another row, CATEGORY follows that row&rsquo;s effect; turn it, then turn EFFECT, and EFFECT starts in the new category.</p>
+<p><strong>CATEGORY</strong> sits at the top of every view. The standard categories are Reverb, EQ, Delay, Modulation, Drive/Dyn and Amp. It is only a filter: it chooses which effects the next EFFECT turn steps through, and never changes an effect already chosen. So SEND A can be an ASR-10 reverb and SEND B a delay of ours. When the cursor moves to another row, CATEGORY follows that row&rsquo;s effect; turn it, then turn EFFECT, and EFFECT starts in the new category.</p>
 <h3>Clear</h3>
 <p><span class="key">B1 &lt;Clear&gt;</span> turns off the picked row&rsquo;s effect. It asks first, naming the effect (on INSERT the row&rsquo;s track or pad is cleared too): <span class="key">B1</span> keeps it, <span class="key">B3</span> clears it.</p>
 {{shot:effects_ask_clear|Clear asks first}}
@@ -1127,12 +1151,11 @@
 </table>
 {{shot:input_fx|Input Effects}}
 <p><strong>The ASR-10 effects in CLASSIC.</strong> Turning <strong>Effect</strong> past the last of our own effects goes on to all 50 ASR-10 effects (the same ones as the V2.2 Effects page, described in <a href="#asrfx">How the ASR-10 effects were made</a>). They have more than three controls (VAR, the variation, first), so they are shown three at a time: the bottom line reads <span class="lcd">Page 1/4 SHIFT+B2/B3</span>, and <span class="key">SHIFT + B2</span> / <span class="key">SHIFT + B3</span> turn the page (the key labels read <span class="lcd">&lt;Page</span> and <span class="lcd">Page&gt;</span> while SHIFT is held), or keep turning the wheel past the last control shown. K1&ndash;K3 are the three on the page. The one-reverb, one-delay limit of INPUT and PAD does not count the ASR-10 effects.</p>
-{{shot:classic_asr|Input Effects (CLASSIC) with the ASR-10 Hall Reverb}}
 <p>The same effects are used by Print Effects, Input Effects, Track Effects and Pad Effects. They are described in full in <a href="#fxref">The Effects in Detail</a> below.</p>
 
 <h2>Insert Effects</h2>
 <p>An insert puts effects <strong>in a channel</strong>: the track&rsquo;s sound goes through them, one after another, and out, as with an insert on a mixing desk. Nothing of the dry sound is added back; each effect&rsquo;s own Mix control decides how much of it passes. Compare the sends (FX Sends), where the dry sound stays as it is and a copy of it feeds a shared effect.</p>
-<p><strong>Getting there:</strong> <span class="key">SHIFT + Pad 9</span> (the mixer), press a pad to pick the track, <span class="key">B3 &lt;FX&gt;</span> (FX Sends), then <span class="key">SHIFT + B3</span>. <span class="key">B1 &lt;Back&gt;</span> returns to FX Sends; there, <span class="key">B3</span> returns to the mixer. A pad pressed on the Insert page picks its track, as on the mixer.</p>
+<p><strong>Getting there:</strong> <span class="key">SHIFT + Pad 9</span> until the track mixer appears, press a pad to pick the track, <span class="key">B3 &lt;FX&gt;</span> (FX Sends), then <span class="key">SHIFT + B3</span>. <span class="key">B1 &lt;Back&gt;</span> returns to FX Sends; there, <span class="key">B3</span> returns to the mixer. A pad pressed on the Insert page picks its track, as on the mixer.</p>
 <pre>notes on the track &#9658; INSERTS &#9658; fader, pan &#9658; sends (after the inserts) &#9658; track EQ &#9658; mix &#9658; Master Effects</pre>
 <ul>
   <li><span class="key">B3 &lt;Add&gt;</span> puts an insert at the end of the track&rsquo;s chain (an EQ to start); <span class="key">B2 &lt;Remove&gt;</span> takes out the one shown.</li>
@@ -1143,7 +1166,6 @@
   <li>Inserts are saved with the project and play in exports and mixdowns.</li>
 </ul>
 {{shot:inserts_reverb|Insert Effects: an ASR Hall on track 1, using four of the eight slots}}
-{{shot:classic_asr_insert|Insert Effects: Category ASR-10}}
 <h3>Insert Slots</h3>
 <p>There are <strong>8 insert slots</strong>, shared by every track, used however you like: one track can have a chain of several, or several tracks one each. Each effect uses as many slots as it costs to run, shown after its name (<span class="lcd">MPC HALL (4)</span>):</p>
 <table>
@@ -1284,8 +1306,8 @@
   <tr><td>4000 E</td><td>30&ndash;450 Hz</td><td>200 Hz&ndash;7 kHz, with Q</td><td>1.5&ndash;16 kHz</td><td>Character taken from the SSL 4000 E: any frequency in each band&rsquo;s range, in twelfth-octave steps, and an adjustable mid Q.</td></tr>
 </table>
 
-<h2 id="asrfx">The ASR-10 Effects: How They Were Made</h2>
-<p>The ASR-10 category holds all 50 effects of the Ensoniq ASR-10 sampler (OS 3.53), from ROM-01 HALL REVERB to ROM-50 VAN DER POL: the reverbs (hall, rooms, plates, reverse, gated, non-linear), delays, the chorus/flanger/phaser/rotary combinations, distortion, the guitar amps and speaker cabinets, pitch shifters, compressor, expanders, de-esser, ducker, EQs and the rest. Each one has the ASR-10&rsquo;s own controls, under its own names and ranges, and its own <strong>variations</strong> (VAR), the factory settings the ASR-10 calls up for each effect: 196 in all.</p>
+<h2 id="asrfx">Optional upstream ASR-10 effects</h2>
+<p>The optional upstream ASR-10 category holds all 50 effects of the Ensoniq ASR-10 sampler (OS 3.53), from ROM-01 HALL REVERB to ROM-50 VAN DER POL: the reverbs (hall, rooms, plates, reverse, gated, non-linear), delays, the chorus/flanger/phaser/rotary combinations, distortion, the guitar amps and speaker cabinets, pitch shifters, compressor, expanders, de-esser, ducker, EQs and the rest. Each one has the ASR-10&rsquo;s own controls, under its own names and ranges, and its own <strong>variations</strong> (VAR), the factory settings the ASR-10 calls up for each effect: 196 in all.</p>
 <p>They are not imitations. Each is the ASR-10&rsquo;s own effect program, run sample for sample as the ASR-10 runs it, and checked against it. This is how that was done.</p>
 <h3>1. What the ASR-10&rsquo;s effects are</h3>
 <p>The ASR-10&rsquo;s effects run on a separate chip, the Ensoniq <strong>ES5510</strong> (&ldquo;ESP&rdquo;), a small DSP: up to 160 instructions, run once per sample; 192 registers of 24 bits; a multiplier with a 48-bit accumulator; and a delay memory of 16-bit words. Each effect is a program for that chip plus the registers it starts with. The ASR-10&rsquo;s main processor loads them, and when a control is turned it writes new values into some of the registers (a decay time, a filter coefficient, a delay length), sometimes rewriting a few program words too.</p>
@@ -1366,7 +1388,7 @@
   <tr><th>Mode</th><th>B1</th><th>B2</th><th>B3</th></tr>
   <tr><td>SAVE, EXPORT</td><td>&lt;New Dir&gt;: name a folder and make it here; you go into it</td><td>&lt;Open&gt;: into the folder highlighted, or back up; on a saved item, its name, to save over it</td><td>&lt;Save&gt; or &lt;Export&gt;: into the folder you are in</td></tr>
   <tr><td>LOAD, first page</td><td></td><td></td><td>&lt;Browse&gt;: the files</td></tr>
-  <tr><td>LOAD, files</td><td>&lt;Back&gt;: up a folder; at the top, back to the first page</td><td>&lt;Rename&gt; the item; <span class="key">SHIFT + B2</span>: &lt;Delete&gt; it (asks first); ALL FILES, on a 2000XL project&rsquo;s folder: &lt;Load Prj&gt;, the whole project</td><td>&lt;Load&gt; the item, or &lt;Open&gt; a folder (also by pushing the wheel)</td></tr>
+  <tr><td>LOAD, files</td><td>&lt;Back&gt;: up a folder; at the top, back to the first page; <span class="key">SHIFT + B1</span>: &lt;Rename&gt; the item</td><td>&lt;Prev On&gt; / &lt;PrevOff&gt;: preview on or off; <span class="key">SHIFT + B2</span>: &lt;Delete&gt; the item (asks first); ALL FILES, on a 2000XL project&rsquo;s folder: &lt;Load Prj&gt;, the whole project. Here SHIFT + B2 toggles preview.</td><td>&lt;Load&gt; the item, or &lt;Open&gt; a folder (also by pushing the wheel)</td></tr>
 </table>
 <p>Names: the wheel sets each letter, <span class="key">&minus;</span>/<span class="key">+</span> move along the name. <span class="key">ERASE</span> takes out the letter at the cursor (at the end of the name, the one before it), and <span class="key">SHIFT + ERASE</span> clears the whole name, to start again. Saving over a name asks first. </p>
 <p>While a save with sounds in it runs (a project, a program, a sample), the box over the page has a bar that fills as the sounds reach the card. The sounds are put on the card as they are written, so when the bar is full the save is all but done.</p>
@@ -1375,6 +1397,7 @@
 <p>On LOAD, <strong>Type</strong> starts on <strong>ALL FILES</strong>, before PROJECT. There is nothing more to set: <span class="key">B3 &lt;Browse&gt;</span> lists everything in the folder, the folders first, then every file by its full name with its extension (<span class="lcd">KICK.wav</span>, <span class="lcd">BEAT.mid</span>, <span class="lcd">Project01.PRJ</span>), and each file loads as what it is. The title shows what the highlighted file loads as, <span class="lcd">Load MPC 2500 PROGRAM</span>, and for a sound the pad it goes onto, <span class="lcd">Load SAMPLE &gt; A01</span>. The page has only <strong>Clear all</strong> and <strong>XPM</strong> (an .xpm&rsquo;s layers, as on MPC XPM PROGRAM) to set.</p>
 {{shot:disk_load_all_page|LOAD with Type ALL FILES}}
 {{shot:disk_load_all|Every file in the folder, each loaded as what it is}}
+<p><strong>Hearing a file before loading it.</strong> Rest the bar on a WAV or an .SND and it plays, as on Sample Select. Rest it on an <strong>.xpm</strong> drum kit and its first pad plays, and the title turns to <span class="lcd">Load XPM: pads play it</span>: the pads now play that kit, each pad as it will sound once loaded (with the layer <strong>XPM</strong> picks), and <span class="key">PAD BANK</span> reaches its other banks. A pad&rsquo;s sound is read from the card the first time you hit it, so the first hit of a long sample can come a moment late. Your own program is not touched, and nothing is recorded, until you press <span class="key">&lt;Load&gt;</span>; after that, or on any other file, the pads play your program again. <span class="key">B2 &lt;Prev On&gt;</span> turns the preview off or on (one setting, shared with Sample Select&rsquo;s <span class="key">B2</span>); it is on when the MPC starts. It works with any Type set, too. Other files (projects, saved programs, .PGM, sequences) do not preview, and neither do .xpm programs that are not drum programs.</p>
 <table>
   <tr><th>In the list</th><th>Loads as</th></tr>
   <tr><td>A folder with a saved project or program in it</td><td>PROJECT or PROGRAM: one item, loaded whole</td></tr>
@@ -1389,11 +1412,15 @@
   <tr><td>.PRJ</td><td>MPC 2500 PROJECT</td></tr>
   <tr><td>.txt, .fxc, .tfx, .arp</td><td>SETTINGS, FX CHAIN, TRACK FX, ARP PATTERN (each checked to be one saved here)</td></tr>
 </table>
+<p>If a project or program reports missing WAVs, the affected pads are empty. Save under a new name while you recover the original sounds.</p>
+<p>With FX Routing V2.2, FX CHAIN loads the first three input slots and reports how many effects it skipped. Select CLASSIC to load TRACK FX or use all nine slots.</p>
 <p>Each then asks what its type asks: Clear all first, which program (<span class="lcd">Load into Program 04?</span>), which USER pattern, whether to replace a sequence with notes, or which tracks of a MIDI or MPC file. A folder of a 2000XL project opens like any folder (to load one .PGM or .ALL in it), and <span class="key">B2 &lt;Load Prj&gt;</span> on it loads the whole project, as MPC2000XL PROJECT. A file the MPC 600 S cannot read (a .doc, a .jpg, an .mp3) is listed too; <span class="key">&lt;Load&gt;</span> on it says <span class="lcd">Unrecognized file type</span>, naming it, and <span class="key">B3 &lt;OK&gt;</span> goes back to the list. Renaming keeps the file&rsquo;s extension.</p>
 {{shot:disk_load_unknown|A file the MPC 600 S cannot read}}
 <p>Turn Type to one kind to see only those files, as before: the list shows only that type&rsquo;s items, without their extension, and <strong>Into</strong> and <strong>Pad</strong> are set on the first page.</p>
-<p>LOAD has two pages. The first sets what is loaded: <strong>Mode</strong>, <strong>Type</strong>, where it goes (<strong>Into</strong>, <strong>Pad</strong>, with a type set) and <strong>Clear all</strong>; pushing the wheel moves between them. <span class="key">B3 &lt;Browse&gt;</span> opens the second page, the files, which works like Load Files (<span class="key">SAMPLE SELECT</span>, whose title shows where a sound will go: Load to P02 A05 is program 2, pad A05, the program the active track plays): the wheel moves the bar, pushing the wheel or <span class="key">B3</span> opens a folder or loads the item, and <span class="key">B1 &lt;Back&gt;</span> goes up a folder, or back to the first page from the top. <span class="key">B2</span> renames the item, and <span class="key">SHIFT + B2</span> deletes it (only with SHIFT, so it cannot happen by accident; it asks first: this cannot be undone).</p>
-<p><strong>Clear all</strong> (LOAD of a project, program, sample, sequence, MIDI file or MPC 2500 file): YES empties memory before the load. <span class="key">&lt;Load&gt;</span> asks <span class="lcd">Clear all, then load?</span> first: <em>Yes</em> clears every program, sound, sequence and song (as at power-on; your settings stay), then loads. It stays as you set it for the next load, until you set it back to NO.</p>
+<p>LOAD has two pages. The first sets what is loaded: <strong>Mode</strong>, <strong>Type</strong>, where it goes (<strong>Into</strong>, <strong>Pad</strong>, with a type set) and <strong>Clear all</strong>; pushing the wheel moves between them. <span class="key">B3 &lt;Browse&gt;</span> opens the second page, the files, which works like Load Files (<span class="key">SAMPLE SELECT</span>, whose title shows where a sound will go: Load to P02 A05 is program 2, pad A05, the program the active track plays): the wheel moves the bar, pushing the wheel or <span class="key">B3</span> opens a folder or loads the item, and <span class="key">B1 &lt;Back&gt;</span> goes up a folder, or back to the first page from the top. <span class="key">B2</span> turns the preview on or off. <span class="key">SHIFT + B1</span> renames the item, and <span class="key">SHIFT + B2</span> deletes it (only with SHIFT, so it cannot happen by accident; it asks first: this cannot be undone).</p>
+<p><strong>Clear all</strong> stays set until you change it. Choose <strong>B1 Cancel</strong> to stop, <strong>B2 No Clear</strong> to skip the initial clear, or <strong>B3 Yes</strong> to clear and load. Loading a project still replaces the current project. An XPM kit goes straight to program selection. If no pads can play, the chosen program stays intact. Otherwise the available pads replace that program and the display reports any missing sounds.</p>
+<p><strong>Clear all</strong> with YES replaces everything in memory, including the songs. For native projects, programs, sequences and single sounds the OS reads the incoming data first. For other imports save your work before choosing YES, as those imports can clear memory before reading the file.</p>
+<p>Keep the samples folder with each native project or program. If a required sound cannot be read, restore it before loading. A folder ending in .old or .old.1 can be a recovery copy from an interrupted save. Copy it somewhere safe before trying to recover your work.</p>
 <p><strong>New project</strong>: on LOAD&rsquo;s first page, <span class="key">B1 &lt;New&gt;</span> starts again without turning the MPC off. It asks <span class="lcd">Start a new project?</span> first:</p>
 <ul>
   <li><span class="key">B3 &lt;Yes&gt;</span> empties memory as at power-on: every program, sound, sequence and song goes, pad mutes and solos are lifted, Input Effects are off and empty, Master Effects off, no inserts. The Start BPM, Bars, TC and Swing (Additional Settings) are put back. Your settings stay. Save no longer offers the last project&rsquo;s name, so the old project cannot be saved over by mistake.</li>
@@ -1403,6 +1430,8 @@
 <p>Neither can be undone: save what you want to keep first.</p>
 {{shot:new_project_autoload|LOAD &lt;New&gt;: Start a new project?}}
 <h2>Exporting</h2>
+<p>Exports use a copy of the sequence events taken when export starts. Each WAV replaces its destination once complete. If the display says <strong>Export incomplete</strong>, check free space and the files in the destination. Some tracks may already have finished.</p>
+<p>Exporting only the mix keeps earlier stems. Exporting only stems keeps the previous mix. If you rename a track, the MPC removes its unchanged old WAV after the new export succeeds. It uses a hidden file called <code>.mpc600s-export</code> to identify earlier outputs. Older folders without this file may still contain earlier takes. Use a new folder to keep a previous export.</p>
 <p>EXPORT renders a sequence or song to WAV files, in the background, showing its progress, while the music keeps playing. It goes into the folder you are in (exports to start with), and asks before replacing one already there.</p>
 <table>
   <tr><th>Type</th><th>Writes</th></tr>
@@ -1496,7 +1525,7 @@
   <tr><td>Track Mute</td><td>When a track mute or solo is heard (the Track Mute page, the Track Mixer, UNMUTE ALL). <strong>AT ONCE</strong>: a muted track goes on playing its notes unheard, so a loop cut by a mute comes back where it is. <strong>NEXT NOTE</strong>: a mute lets the sound playing end, and an unmute waits for the track&rsquo;s next note. (On the Track Mixer, a mute cuts the sound at once either way.)</td><td>NEXT NOTE</td></tr>
   <tr><td>Outs to DAW</td><td>(Page 5) With USB Indiv Out on, the MPC 600 S tells the computer what is on each output over USB MIDI: one short message (SysEx), when anything changes and at each Start. LA DAW names its tracks and makes the pairs stereo from it; other programs ignore it (one recording SysEx from the MPC&rsquo;s port may keep it in a MIDI part). <strong>OFF</strong>: nothing extra is sent.</td><td>ON</td></tr>
   <tr><td>FX Routing</td><td>(Page 6) <strong>V2.2</strong> (to start): <span class="key">KNOB FX</span> opens the Effects page, and the mixer&rsquo;s K1&ndash;K3 set each track&rsquo;s sends A&ndash;C (see <a href="#fxpage">The Effects Page</a>). <strong>CLASSIC</strong>: KNOB FX&rsquo;s nine Track FX sends, FX Sends and Insert Effects as before 2.2.</td><td>V2.2</td></tr>
-  <tr><td>ASR-10 Look</td><td>(Page 6, with the ASR-10 effects) <strong>ON</strong> (to start): the Effects pages in the ASR-10&rsquo;s purple. <strong>OFF</strong>: in the screen colours chosen.</td><td>ON</td></tr>
+  <tr><td>ASR-10 Look</td><td>(Optional upstream build only, page 6) <strong>ON</strong> (to start): the Effects pages in the ASR-10&rsquo;s purple. <strong>OFF</strong>: in the screen colours chosen.</td><td>ON</td></tr>
   <tr><td>Wheel Turn</td><td>(Page 1) <strong>VALUE</strong> (to start): turning the wheel changes the value under the cursor, and turning it with <span class="key">SHIFT</span> held moves the cursor, as pushing the wheel does. <strong>FIELD</strong>: the other way: the turn moves the cursor, <span class="key">SHIFT</span> + turn changes the value. Saved with the settings.</td></tr>
   <tr><td>Reader</td><td>(Page 3) How every sound is played, for notes from now on. <strong>NATIVE</strong>: each sound held on the engine's own 44.1 kHz clock in MPC60 pitch steps; a sound stored at another rate gets tones that are not in it. <strong>VARIABLE</strong>: as a DAC clocked at the sound's rate times the pitch plays it, every stored sample once: pitched up it never aliases, pitched down the DAC's images come into hearing, and nothing folds back. <strong>FIXED</strong>: every sound as one machine would play it, with nothing else to do. The sounds themselves are never changed: what the machine would hold of a sound is worked out as it plays, so the machine can be changed at any time, even while notes sound, and file previews and new takes are played through it like everything else. While FIXED is set the machine has the rate, bits and filter of every take: the recording pages and page 4 here show <strong>MACHINE</strong> for Sample Rate, Bit Rate and Anti-Aliasing (Convert Sample keeps its own), and takes are kept whole (44.1 kHz, 16 bits). Resample works as on such a machine: it records the machine&rsquo;s sound, and the take is played through the machine again (its filter, its noise, its converter, its hold), a generation worse each time; a take made with the record page&rsquo;s Pitch up and played back down is the old trick of sampling fast to fit more in, with the grit that came of it. Clocked notes come out 16 samples (a third of a millisecond) late. The metronome is not changed.</td><td>NATIVE</td></tr>
   <tr><td>Machine</td><td>(Page 3) The FIXED machine in one choice. <strong>EARLY 8-BIT</strong>: the first samplers and sampled drum machines (27.5 kHz, 8 bits companded, the most hiss). <strong>SP 12-BIT</strong>: the 12-bit drum sampler (26.04 kHz, 12 bits, no output filter: bright, ringing). <strong>MPC 12-BIT</strong>: the first MPC (40 kHz, 12 bits, filtered). <strong>LATE 16-BIT</strong>: the 16-bit machines that followed (44.1 kHz, clean). Each sets the eight fields under it (they are shown only with Reader FIXED); set one of those by hand and it reads CUSTOM. The figures are typical of each kind of machine, not measurements of one.</td><td>MPC 12-BIT</td></tr>

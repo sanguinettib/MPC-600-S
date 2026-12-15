@@ -6,13 +6,22 @@ Sampler and sequencer OS for the **Akai MPC Sample**, based on the design of the
 
 ## This fork
 
-This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. To try them without compiling, download **[MPC-600-S-OS-v2.2A-fork.2.zip](https://github.com/sanguinettib/MPC-600-S/releases/download/v2.2A-fork.2/MPC-600-S-OS-v2.2A-fork.2.zip)** ([release notes](https://github.com/sanguinettib/MPC-600-S/releases/tag/v2.2A-fork.2)) and install it as described under Install. The Download section further down is the original's: its manual, Quick Start and Stems models are in the [original releases](https://github.com/LA-2500/MPC-600-S/releases), and the OS there does not include these features.
+This is a personal fork of [LA-2500/MPC-600-S](https://github.com/LA-2500/MPC-600-S) by Lanny C. It adds the features below; everything else is the original. To try them without compiling, download **[MPC-600-S-OS-v2.2J-fork.1.zip](https://github.com/sanguinettib/MPC-600-S/releases/download/v2.2J-fork.1/MPC-600-S-OS-v2.2J-fork.1.zip)** ([release notes](https://github.com/sanguinettib/MPC-600-S/releases/tag/v2.2J-fork.1)) and install it as described under Install. The Download section further down is the original's: its manual, Quick Start and Stems models are in the [original releases](https://github.com/LA-2500/MPC-600-S/releases), and the OS there does not include these features.
 
 Tested only on an MPC Sample with stock firmware 1.3.
 
+### From upstream 2.2J
+
+The source and the download above include selected [upstream 2.2J changes](https://github.com/LA-2500/MPC-600-S/commit/995586c).
+
+- In LOAD, B2 toggles preview, Shift + B1 renames and Shift + B2 asks before deleting. On a 2000XL project folder, B2 loads the project and Shift + B2 toggles preview.
+- Audition XPM kits with the pads, use Sample Select for other file types, and edit zones before assigning them.
+- 16 Levels works over MIDI. The main slider picks up the current track before changing tracks.
+- The fork retains its USB audio implementation and streaming WAV exporter. Export now uses 128-frame audio blocks.
+
 ### Ensoniq ASR-10 effects: not in this fork
 
-Upstream 2.2 added the 50 effects of the Ensoniq ASR-10, as the ASR-10's own effect programs converted to C. Those programs, their parameter tables and the ASR-10's display font are Ensoniq's, and nothing here licenses them, so this fork's source and its builds leave them out: `os/asr_hall.c`, `os/asr_hall_params.inc`, `os/asr_hall_tab.inc`, `os/asr_rNN.c`, `os/asr_gen.inc` and `os/lcd_font_asr.h`. Everything else in 2.2A is here: the Effects page, its sends, inserts and input chain, with the MPC 600 S's own effects.
+Upstream 2.2 added the 50 effects of the Ensoniq ASR-10, as the ASR-10's own effect programs converted to C. Those programs, their parameter tables and the ASR-10's display font are Ensoniq's, and nothing here licenses them, so this fork's source and its builds leave them out: `os/asr_hall.c`, `os/asr_hall_params.inc`, `os/asr_hall_tab.inc`, `os/asr_rNN.c`, `os/asr_gen.inc` and `os/lcd_font_asr.h`. The public build includes the Effects page, its sends, inserts and input chain, with the MPC 600 S's own effects.
 
 The build finds the files by itself: with them in `os/` (from upstream) the ASR-10 effects are built in; without, the ASR-10 category and the ASR-10 Look setting are not shown. Where the text below, the help pages or the manual mention the ASR-10 effects, they describe upstream's build.
 
@@ -45,18 +54,18 @@ The design is described in [docs/audio-architecture.md](docs/audio-architecture.
 
 ### Pad mixer
 
-Shift + Pad 9 opens the mixer on the pads of the current bank, as the MPC60 and MPC3000 mix screens do. Upstream's mixer shows tracks only.
+On a drum program, Shift + Pad 9 opens the mixer on the selected pad’s bank, even after using the track mixer. The Mixer button on the Effects page also opens on pads. The highlighted Pad or Trk label tells you what the controls affect.
 
 - A pad hit selects the pad and plays it.
 - Slider: the pad's Volume. Wheel: its pan. These are the values on the sound's own pages.
 - B1 and B2: Pad Mute and Pad Solo, the same ones as on the Track Mute page.
-- K1 to K3 (FX Routing SIMPLE): the pad's own sends to buses A, B and C, added to its track's sends. Saved with the program; programs saved before load with the sends at 0.
+- K1 to K3 (FX Routing V2.2): the pad's own sends to buses A, B and C, added to its track's sends. Saved with the program; programs saved before load with the sends at 0.
 - Shift + Pad 9 again: the track mixer (opening on the active track), then USB Indiv Out, then the pads again.
 - An S600 or S600 MULTI program is one instrument across the pads, and a MIDI track has no sounds, so there the mixer shows the tracks.
 
 ### Controls and saving
 
-- **MUTE held**: the Track Mute page is up while MUTE is held, from any page, and letting go returns to the page before. A quick press opens the page to stay, as in the original.
+- **MUTE held**: the Track Mute page is up while MUTE is held, from the main and editing pages, and letting go returns to the page before. A quick press opens the page to stay, as in the original.
 - **NOTE REPEAT** pressed while a pad is already held makes that pad repeat. In the original the pad had to be pressed after NOTE REPEAT.
 - **Saving** shows a progress bar for saves that write sounds. Sounds are synced to the card every 1 MiB, so the bar follows what is on the card.
 
@@ -96,7 +105,7 @@ Links resolve to the latest release. Earlier versions: [Releases](../../releases
 2. Power on with the card inserted. The stock OS boots; the MPC 600 S stops it and takes over the display and panel within 45 s of power-on.
 3. Stock OS: power off, remove the card. Update: replace the `autorun` folder. User data in `MPC600S/` is not touched.
 
-Help for the current page: **SHIFT + SAMPLE REC**. Procedure and troubleshooting: [Quick Start](../../releases/latest/download/MPC-600-S-Quick-Start.pdf).
+Press **SHIFT + SAMPLE REC** for help on supported pages. On Play/Record it moves back by bar. Procedure and troubleshooting: [Quick Start](../../releases/latest/download/MPC-600-S-Quick-Start.pdf).
 
 ## Specifications
 
@@ -113,7 +122,7 @@ Help for the current page: **SHIFT + SAMPLE REC**. Procedure and troubleshooting
 | Recording defaults | Global start values on Additional Settings 4: sample rate (29.76 kHz; slider rates or SET to any), bit rate (12), anti-aliasing, normalize, Input Thru, mode |
 | Editing | Trim, loop, zones (pad marks, equal regions, or TRANSIENT: a zone at every drum hit), warp, S-series timestretch, print effects; audio tracks; resampling |
 | Stem separation | Open-Unmix UMX-HQ on device: drums, bass, vocals, music; up to 20 s per sound |
-| Effects | V2.2 Effects page: three send effects (A, B, C on the mixer's K1–K3), 8 inserts on any track or pad, an input chain; all 50 effects of the Ensoniq ASR-10 (also on the CLASSIC pages; ES5510 programs converted to C, bit-exact with the chip, 196 factory variations) plus our own reverbs, delays, modulation, drives, amps, cabinets and EQs; no fixed effect limit, a CPU meter that warns at 75%; track mixer with EQ; master EQ and compression |
+| Effects | V2.2 Effects page: three send effects (A, B, C on the mixer's K1–K3), 8 inserts on any track or pad, an input chain; reverbs, delays, modulation, drives, amps, cabinets and EQs; no fixed effect limit, a CPU meter that warns at 75%; track mixer with EQ; master EQ and compression |
 | Storage | Save/Load to any folder on the card; one sequence on its own; WAV export of tracks, mixes and mixdowns |
 | Modern MPC kits | Drum programs (.xpm) of MPC Software 2/3, MPC Beats, MPC One / Live / X / Key, Force and their expansions: load, with chain WAVs cut into their hits and each pad's layer chosen (loudest, by number, or all mixed at their tuning, level and pan); save, as .xpm with 24-bit WAVs |
 | Other machines | MIDI files (tracks chosen, onto empty tracks); MPC 1000 / 2500 / 500 sequences (.ALL, .SEQ), programs (.PGM with WAVs, start and end points) and projects (.PRJ); saving as an MPC 2500 project (.PRJ, .ALL, .PGM, WAVs) |
@@ -157,6 +166,10 @@ Help for the current page: **SHIFT + SAMPLE REC**. Procedure and troubleshooting
 </tr>
 </table>
 
+## Developing the OS
+
+Start with the [architecture map](ARCHITECTURE.md), [hardware shortcuts](docs/navigation.md) and [test guide](docs/testing.md). The separate [audio design](docs/audio-architecture.md) includes historical proposals. Section 1A describes the implemented reader.
+
 ## Building
 
 Requires [Zig](https://ziglang.org/) and Python 3.
@@ -164,6 +177,7 @@ Requires [Zig](https://ziglang.org/) and Python 3.
 ```sh
 make          # bin/mpc-os and bin/mpc-os.zip (SD-card package)
 make test     # host test suite
+make test-ui  # host tests and display regression checks
 ```
 
 Manual source: `docs/manual/manual.html`; PDF via `tools/build_manual.py`. Arpeggiator presets: `tools/arp_presets.py` → `os/arp_presets.h`. Autorun packer: `tools/make_autorun.py`.

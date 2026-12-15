@@ -282,9 +282,6 @@ void step_frame(struct os *s, struct ui *u, const struct input *in) {
 #define G_COLS 16
 #define G_X 64    // where the steps start; the names to the left
 #define G_W 16    // a Step, in pixels
-#define G_Y 64    // the first row: under the keys, the title, the info line and the ruler, a row of letters each
-#define G_RULER 48 // the ruler's row of letters
-#define G_H 11    // a row
 
 static void hline(struct ui *u, int x, int y, int w, int dotted) {
     for (int i = 0; i < w; i++)
@@ -360,8 +357,8 @@ static void nudge_input(struct os *s, struct ui *u, const struct input *in, int 
     os_toast(s, u, msg);
 }
 
-static void nudge_draw(struct os *s, struct ui *u) {
-    int x = 16, y = 5 * CELL_H - 6, w = UI_W - 32, h = 4 * CELL_H + 16;
+static void nudge_draw(struct os *s, struct ui *u, int grid_y) {
+    int x = 16, y = grid_y + 10, w = UI_W - 32, h = 4 * CELL_H + 16;
     lcd_fill(u, x, y, w, h, LCD_BG);
     lcd_box(u, x, y, w, h);
     glyphs(u, x + 8, y + 5, "Nudge Note", LCD_FG);
@@ -506,7 +503,11 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *real) {
     lcd_text(u, 9, KEY_ROW, in->shift ? "<Nudge>" : "<<Page");
     lcd_text(u, 18, KEY_ROW, in->shift ? (s->step_rows8 ? "<16 Pads>" : "<8 Pads>") : "Page>>");
     // 8 rows: twice as tall, the half the selected row is in.
-    int rows = s->step_rows8 ? 8 : G_ROWS, rh = G_ROWS * G_H / rows, vtop = row / rows * rows;
+    // On the XL give the header one extra pixel from each of the 16 grid rows.
+    int xl = lcd_layout == LAYOUT_2000XL;
+    int title_y = xl ? 24 : 16, info_y = xl ? 44 : 32;
+    int grid_y = xl ? 80 : 64, ruler_y = grid_y - CELL_H, grid_h = UI_H - grid_y;
+    int rows = s->step_rows8 ? 8 : G_ROWS, rh = grid_h / rows, vtop = row / rows * rows;
     pthread_mutex_lock(&sq->lock);
     int bar = seq_bar_ticks(q), beat = seq_beat_ticks(q);
     // Playing: the page the play position is on, turning as it goes, and a line where it is.
@@ -530,7 +531,7 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *real) {
         int n = (int)strlen(tl);
         while (n > 0 && tl[n - 1] == ' ') tl[--n] = 0;
     }
-    lcd_rule(u, 1, tl);
+    lcd_rule_y(u, title_y, tl);
     // The info line: Now, the Step, and what is under the cursor.
     static const char *const STEPS[TC_COUNT] = {"1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64", "1/64T", "1/16"};
     int here = 0, vel = 0;
@@ -540,19 +541,19 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *real) {
     uint32_t shown = playing ? play : s->step_tick;
     snprintf(line, sizeof line, "%s %03d.%02d.%02d %s", playing ? "Ply" : "Now", (int)(shown / (uint32_t)bar) + 1,
              (int)(shown % (uint32_t)bar / (uint32_t)beat) + 1, (int)(shown % (uint32_t)beat), STEPS[sq->tc]);
-    lcd_text(u, 0, 2, line);
+    lcd_text_y(u, 0, info_y, line);
     if (!now_here) here = 0; // Now is on another page: nothing under it shown here
     // What B1 does to the cell under the cursor; with SHIFT, soften it or put it back.
     lcd_text(u, 0, KEY_ROW, in->shift && here && mode != G_VEL ? (vel < 64 ? "<Full>" : "<Ghost>") : here ? "<Delete>" : "<Insert>");
     if (here > 1) snprintf(line, sizeof line, "Notes%d", here);
     else if (here) snprintf(line, sizeof line, "Vel%3d", vel);
     else snprintf(line, sizeof line, "Vel---");
-    lcd_text(u, LCD_COLS - (int)strlen(line), 2, line);
-    hline(u, 0, G_RULER - 1, UI_W, 0);
+    lcd_text_y(u, LCD_COLS - (int)strlen(line), info_y, line);
+    hline(u, 0, ruler_y - 1, UI_W, 0);
     // The ruler: the bar's number where one starts, the beat's where a beat does; Now's step dark.
-    glyphs(u, 2, G_RULER + 1, mode == G_MIDI ? "Note" : mode == G_PADS ? "Sound" : "Level", LCD_FG);
-    int cx = G_X + (int)(s->step_tick - start) * G_W / step, ry = G_Y + (row - vtop) * rh;
-    if (now_here) lcd_fill(u, cx + 1, G_RULER, G_W - 1, G_Y - 1 - G_RULER, LCD_FG);
+    glyphs(u, 2, ruler_y + 1, mode == G_MIDI ? "Note" : mode == G_PADS ? "Sound" : "Level", LCD_FG);
+    int cx = G_X + (int)(s->step_tick - start) * G_W / step, ry = grid_y + (row - vtop) * rh;
+    if (now_here) lcd_fill(u, cx + 1, ruler_y, G_W - 1, grid_y - 1 - ruler_y, LCD_FG);
     for (int c = 0, free_x = 0; c < G_COLS; c++) {
         uint32_t t = start + (uint32_t)(c * step);
         int x = G_X + c * G_W + 2;
@@ -562,27 +563,27 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *real) {
         if (t >= (uint32_t)len || x < free_x) line[0] = 0; // not over the one before
         for (int i = 0; line[i]; i++) { // each letter light where it stands on Now's dark step
             int gx = x + i * CELL_W, dark = now_here && gx + 5 > cx && gx + 5 < cx + G_W;
-            if (gx + CELL_W <= UI_W) lcd_glyph(u, gx, G_RULER + 1, line[i], dark ? LCD_BG : LCD_FG);
+            if (gx + CELL_W <= UI_W) lcd_glyph(u, gx, ruler_y + 1, line[i], dark ? LCD_BG : LCD_FG);
         }
         if (line[0]) free_x = x + (int)strlen(line) * CELL_W + 2;
     }
-    hline(u, 0, G_Y - 1, UI_W, 0);
-    vline(u, G_X - 1, G_RULER - 1, G_Y + G_ROWS * G_H - G_RULER + 1, 0);
+    hline(u, 0, grid_y - 1, UI_W, 0);
+    vline(u, G_X - 1, ruler_y - 1, UI_H - ruler_y + 1, 0);
     // The steps' lines: solid at a beat, dotted between; past the end, shaded.
     for (int c = 0; c <= G_COLS; c++) {
         uint32_t t = start + (uint32_t)(c * step);
         int x = G_X + c * G_W;
         if (x >= UI_W) x = UI_W - 1;
-        if (c > 0) vline(u, x, G_Y, G_ROWS * G_H, t % (uint32_t)beat != 0);
+        if (c > 0) vline(u, x, grid_y, grid_h, t % (uint32_t)beat != 0);
         if (c < G_COLS && t >= (uint32_t)len)
-            for (int y = G_Y; y < G_Y + G_ROWS * G_H; y += 2)
+            for (int y = grid_y; y < UI_H; y += 2)
                 for (int xx = x + 1 + (y / 2 & 1); xx < x + G_W; xx += 2) lcd_fill(u, xx, y, 1, 1, LCD_FG);
     }
     // The rows' names, in the five letters beside the steps: the pad; the level; the note. Eight
     // rows have the height for letters. Sixteen do not: a mark for each pad with a sound, the
     // selected row dark, and its name in the title.
     for (int r = vtop; r < vtop + rows; r++) {
-        int y = G_Y + (r - vtop) * rh, slot = s->bank * 16 + r, sel = r == row, note, tune, v;
+        int y = grid_y + (r - vtop) * rh, slot = s->bank * 16 + r, sel = r == row, note, tune, v;
         row_key(s, mode, r, &note, &tune, &v);
         if (mode == G_MIDI) note_name(note, line, sizeof line);
         else if (mode == G_TUNE) snprintf(line, sizeof line, "%+d", tune);
@@ -597,8 +598,8 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *real) {
     if (mode == G_MIDI) { // more above, more below: arrows by the names
         uint32_t up = s->step_mnote == s->step_mtop ? LCD_BG : LCD_FG, dn = s->step_mnote == s->step_mtop + 15 ? LCD_BG : LCD_FG;
         for (int i = 0; i < 4; i++) {
-            if (s->step_mtop > 0) lcd_fill(u, G_X - 6 - i, G_Y + 2 + i, 1 + 2 * i, 1, up);
-            if (s->step_mtop < 112) lcd_fill(u, G_X - 6 - i, G_Y + G_ROWS * G_H - 4 - i, 1 + 2 * i, 1, dn);
+            if (s->step_mtop > 0) lcd_fill(u, G_X - 6 - i, grid_y + 2 + i, 1 + 2 * i, 1, up);
+            if (s->step_mtop < 112) lcd_fill(u, G_X - 6 - i, UI_H - 4 - i, 1 + 2 * i, 1, dn);
         }
     }
     // The notes: a diamond, or a music note where several share the row and the moment.
@@ -613,7 +614,7 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *real) {
             if (j < i) first = 0;
         }
         if (!first) continue; // drawn once
-        int x = G_X + (int)(nt->tick - start) * G_W / step + 3, y = G_Y + (r - vtop) * rh + (rh - 9) / 2;
+        int x = G_X + (int)(nt->tick - start) * G_W / step + 3, y = grid_y + (r - vtop) * rh + (rh - 9) / 2;
         if (many) quaver(u, x, y);
         else diamond(u, x, y, nt->vel < 64);
     }
@@ -626,15 +627,15 @@ static void grid_frame(struct os *s, struct ui *u, const struct input *real) {
     if (playing) {
         int px = G_X + (int)((double)(play - start) * G_W / step);
         if (px >= UI_W - 1) px = UI_W - 2;
-        vline(u, px, G_Y, G_ROWS * G_H, 0), vline(u, px + 1, G_Y, G_ROWS * G_H, 0);
-        for (int i = 0; i < 4; i++) lcd_fill(u, px - 3 + i, G_RULER + i, 8 - 2 * i, 1, LCD_FG); // a small triangle, pointing down
+        vline(u, px, grid_y, grid_h, 0), vline(u, px + 1, grid_y, grid_h, 0);
+        for (int i = 0; i < 4; i++) lcd_fill(u, px - 3 + i, ruler_y + i, 8 - 2 * i, 1, LCD_FG); // a small triangle, pointing down
     }
     pthread_mutex_unlock(&sq->lock);
     if (s->grid_nudge) {
-        nudge_draw(s, u);
-        lcd_fill(u, 0, 0, UI_W, CELL_H, LCD_BG); // its own keys
+        nudge_draw(s, u, grid_y);
+        lcd_clear_keys(u); // its own keys
         lcd_text(u, 0, KEY_ROW, "<Cancel>");
-        lcd_text(u, 18, KEY_ROW, "<Do it>");
+        lcd_text(u, 19, KEY_ROW, "<Do It>");
     }
     if (playing || sq->mode != SEQ_STOPPED) ui_wake(u, 40); // the play line and the page keep moving
 }

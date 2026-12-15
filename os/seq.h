@@ -358,3 +358,7 @@ void seq_send_raw(struct seq *s, const unsigned char *m, int n); // unless Ext M
 // Pgm Mode on. Under the lock.
 int seq_plays_s600(const struct seq *s, const struct seq_track *k);
 int seq_track_slot(const struct seq *s, const struct seq_track *k, int pad); // the engine slot it plays a pad on
+
+// Private, stopped copy of musical data. Pass -1 for every sequence.
+struct seq *seq_snapshot(struct seq *source, int which);
+void seq_snapshot_free(struct seq *copy);

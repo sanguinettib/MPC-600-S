@@ -6,6 +6,7 @@
 #include "lcd.h"
 #include "seq_screen.h"
 #include "wav.h"
+#include "usb_pcm.h"
 #include "snd.h"
 #include "seqimport.h"
 #include <math.h>
@@ -21,19 +22,19 @@
 #define os_init(s, e) (os_init(s, e), rack_routing((s), ROUTE_CLASSIC))
 
 static int failures, checks;
-// A build without the ASR-10 effects (see asr.c): the checks of them, between ASR_PART(1) and
-// ASR_PART(0), are run but a miss is not a failure.
-static int asr_part, asr_missed;
+// Some assertions also drive the UI. Evaluate them even in builds without the optional effects.
+static int asr_part, asr_skipped;
 #define ASR_PART(on) (asr_part = (on) && !fx_has_asr())
 
 #define CHECK(cond)                                                       \
     do {                                                                  \
+        int check_ok = !!(cond);                                          \
+        if (asr_part) {                                                   \
+            asr_skipped++;                                                    \
+            break;                                                        \
+        }                                                                 \
         checks++;                                                         \
-        if (!(cond)) {                                                    \
-            if (asr_part) {                                               \
-                asr_missed++;                                             \
-                break;                                                    \
-            }                                                             \
+        if (!check_ok) {                                                  \
             failures++;                                                   \
             printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
         }                                                                 \
@@ -341,6 +342,30 @@ static void test_gate(void) {
     sample_free(s);
 }
 
+// The sequencer's recorded mutes, from the audio thread, set the track mix at once and leave
+// the ring (the UI thread's alone) untouched: two writers lost events, among them note-offs,
+// and a Note On pad then played its whole sample.
+static void test_mix_from_audio_thread(void) {
+    engine_init(&e);
+    struct sample *s = constant(44100);
+    struct pad_params p = params(44100);
+    p.gate = 1;
+    p.decay_ms = 10;
+    engine_note_on_layers(&e, 2, 127, 0, s, 0, &p, 3, 100, 0);
+    render(128);
+    unsigned head = atomic_load(&e.head);
+    engine_track_mix_now(&e, 3, 0, 20);
+    CHECK(atomic_load(&e.head) == head);
+    CHECK(e.trk_cut[3] == 100 && e.trk_pan[3] == 20);
+    int followed = 0;
+    for (int i = 0; i < ENGINE_VOICES; i++) followed += e.voice[i].stage != 0 && e.voice[i].track == 3 && e.voice[i].track_cut == 100;
+    CHECK(followed == 1);
+    engine_note_off(&e, 2);
+    for (int i = 0; i < 30; i++) render(128);
+    CHECK(voices() == 0);
+    sample_free(s);
+}
+
 static void test_one_shot_ignores_release(void) {
     engine_init(&e);
     struct sample *s = constant(4096);
@@ -476,6 +501,15 @@ static size_t make_wav(unsigned char *b, int format, int bits, int ch, const voi
     b[at + 4] = (unsigned char)n, b[at + 5] = (unsigned char)(n >> 8), b[at + 6] = 0, b[at + 7] = 0;
     memcpy(b + at + 8, pcm, n);
     return at + 8 + n;
+}
+
+static void test_usb_pcm(void) {
+    const unsigned char min16[] = {0, 128}, neg16[] = {255, 255}, max16[] = {255, 127};
+    const unsigned char min24[] = {0, 0, 128}, min32[] = {0, 0, 0, 128};
+    CHECK(usb_decode(min16, 2) == -1 && usb_decode(neg16, 2) == -1.0f / 32768);
+    CHECK(usb_decode(max16, 2) == 32767.0f / 32768);
+    CHECK(usb_decode(min24, 3) == -1 && usb_decode(min32, 4) == -1);
+    CHECK(usb_frame_index(4294967295.5) == UINT32_MAX && usb_frame_index(4294967296.5) == 0);
 }
 
 static void test_wav(void) {
@@ -818,6 +852,63 @@ static void test_screen(const char *shot_dir) {
     }
 }
 
+// Sample Select loads any file, not only sounds: the rest go to LOAD (ALL FILES) on that file,
+// loaded as LOAD loads it, its questions first (a user on 2.2D: "can't see the xpm").
+static void test_browser_any_file(void) {
+    system("rm -rf build/os/sstest");
+    mkdir("build/os/sstest", 0755);
+    mkdir("build/os/sstest/MPC600S", 0755);
+    mkdir("build/os/sstest/Kits", 0755);
+    FILE *f = fopen("build/os/sstest/Kits/Groove.sq6", "wb");
+    if (f) fputs("x", f), fclose(f);
+    f = fopen("build/os/sstest/Kits/Zz.txt", "wb"); // not a file the MPC reads
+    if (f) fputs("notes", f), fclose(f);
+    for (int i = 0; i < 700; i++) { // a big sample folder: nothing in it is left out
+        char w[64];
+        snprintf(w, sizeof w, "build/os/sstest/Kits/s%03d.wav", i);
+        f = fopen(w, "wb");
+        if (f) fputs("x", f), fclose(f);
+    }
+    engine_init(&e);
+    os_init(&os, &e);
+    os.screen = OS_SAMPLE;
+    os.data_dir = "build/os/sstest/MPC600S";
+    os.browser_root = "build/os/sstest";
+    snprintf(os.browser_dir, sizeof os.browser_dir, "build/os/sstest/Kits");
+    tap(IN_SAMPLE_SELECT);
+    CHECK(os.screen == OS_BROWSER);
+    int at = -1;
+    for (int i = 0; i < os.browser.count; i++)
+        if (!strcmp(os.browser.entries[i].name, "Groove.sq6")) at = i;
+    CHECK(at >= 0 && os.browser.count == 1 + 702);
+    os.browser.cursor = at;
+    tap(IN_B3);
+    CHECK(os.screen == OS_DISK && os.disk_mode == DISK_LOAD && os.disk_page == 1 && !os.disk_typed);
+    CHECK(os.disk_type == DISK_SEQFILE && os.disk_file == file_at("Groove.sq6"));
+    CHECK(os.disk_pending == 'L' || os.disk_ask);
+    CHECK(os.disk_nfiles == 1 + 702 && file_at("s699.wav") == os.disk_nfiles - 1); // all of it, in order (.. first, capitals before small)
+    struct input in = blank();
+    if (os.disk_pending == 'L') {
+        frame(&in); // "Working..." drawn first, the load not yet (the screen was not blank while it loads)
+        CHECK(os.screen == OS_DISK && os.disk_pending == 'L');
+    }
+    frame(&in); // the load itself (not a real .sq6: it fails, said so)
+    CHECK(os.screen == OS_BROWSER && !os.disk_from_select); // done: back to Sample Select, not left on LOAD
+    { struct input z = blank(); frame(&z); int c = 0; // and it is drawn
+      for (int i = 1; i < UI_W * UI_H; i++) c += px[i] != px[0];
+      CHECK(os.screen == OS_BROWSER && c > 1000); }
+    os.disk_ask = 0, os.screen = OS_SAMPLE;
+    tap(IN_SAMPLE_SELECT);
+    for (int i = 0; i < os.browser.count; i++)
+        if (!strcmp(os.browser.entries[i].name, "Zz.txt")) os.browser.cursor = i;
+    tap(IN_B3);
+    CHECK(os.screen == OS_DISK && os.disk_ask == 'U'); // said so
+    tap(IN_B3); // <OK>: back to Sample Select
+    CHECK(os.screen == OS_BROWSER && !os.disk_ask);
+    os.data_dir = 0, os.browser_root = 0, os.browser_dir[0] = 0, os.disk_ask = 0;
+    system("rm -rf build/os/sstest");
+}
+
 static void test_browser(const char *shot_dir) {
     const char *root = "build/os/fbtest";
     system("rm -rf build/os/fbtest");
@@ -831,6 +922,8 @@ static void test_browser(const char *shot_dir) {
     if (!f) return;
     fwrite(b, 1, len, f);
     fclose(f);
+    f = fopen("build/os/fbtest/Drums/Zz.txt", "wb"); // not a sound: listed all the same
+    if (f) fputs("notes", f), fclose(f);
 
     engine_init(&e);
     os_init(&os, &e);
@@ -915,6 +1008,17 @@ static void test_browser(const char *shot_dir) {
     in.encoder = -1;
     frame(&in);
     CHECK(os.preview_at == 0); // and scrolling stays silent while it is off
+
+    // Every file is listed; one that is not a WAV or SND stays on the list and loads nothing.
+    int txt = -1;
+    for (int i = 0; i < os.browser.count; i++)
+        if (strcmp(os.browser.entries[i].name, "Zz.txt") == 0) txt = i;
+    CHECK(txt >= 0);
+    in = blank();
+    in.encoder = txt - os.browser.cursor;
+    frame(&in);
+    tap(IN_B3);
+    CHECK(os.screen == OS_BROWSER && strcmp(os.pads[0].name, "Snare") == 0);
 
     // The SAMPLE button leaves from inside a folder and keeps that folder.
     tap(IN_SAMPLE);
@@ -1725,6 +1829,10 @@ static void test_seq_screens(const char *shot_dir) {
     CHECK(os.seq.sequence[0].track[0].on == 1);
     in = blank();
     in.encoder_press = 1;
+    if (forced_layout == LAYOUT_2000XL) { // Track On and Program precede Type
+        frame(&in);
+        frame(&in);
+    }
     frame(&in); // to Type
     in = blank();
     in.encoder = 1;
@@ -1745,6 +1853,7 @@ static void test_seq_screens(const char *shot_dir) {
 
     in = blank();
     in.encoder_press = 1;
+    if (forced_layout == LAYOUT_2000XL) frame(&in); // Now lies between Seq and BPM
     frame(&in); // to BPM
     in = blank();
     in.encoder = 2;
@@ -3228,24 +3337,45 @@ static void test_s600_resonance(void) {
     CHECK(drum < 1.6f && synth > 1.85f);
 }
 
-// Shift + Pad 10 turns Timing Correct off, then back on at the note value it had.
-// On the main screen the slider picks the track on any field but BPM, Chn and Pgm.
+// On the main screen the slider picks the track on any field but BPM, Chn and Pgm, once it
+// reaches the track: a slider resting elsewhere that shakes never jumps the track (track 1,
+// record, stop, TR+ went to track 78: the slider sat near the top).
 static void test_main_slider(void) {
     seq_fresh();
     os.cursor_play = 0; // Seq:
+    os.fader_last = -1;
     struct input in = blank();
-    in.fader_moved = 1, in.fader = 127;
+    in.fader_moved = 1, in.fader = 100; // far from track 1: nothing
+    frame(&in);
+    CHECK(os.seq.track == 0);
+    in.fader = 101; // a shake at rest: still nothing
+    frame(&in);
+    CHECK(os.seq.track == 0);
+    for (int f = 0; f <= 127; f += 8) in.fader = f, frame(&in); // swept from the bottom: it catches, then follows
+    in.fader = 127;
     frame(&in);
     CHECK(os.seq.track == SEQ_TRACKS - 1 && os.seq.current == 0);
     os.cursor_play = 1; // BPM: the tempo, not the track
     in.fader = 0;
     frame(&in);
     CHECK(os.seq.track == SEQ_TRACKS - 1 && os.seq.sequence[0].tempo10 == 300);
-    os.cursor_play = 7; // Type: the track again
+    os.cursor_play = 7; // Type: the track again, caught again on the way down
+    in.fader = 1;
+    frame(&in);
+    CHECK(os.seq.track == SEQ_TRACKS - 1); // moving BPM released track pickup
+    for (int f = 127; f >= 0; f -= 8) in.fader = f, frame(&in);
+    in.fader = 0;
     frame(&in);
     CHECK(os.seq.track == 0);
+    // TR+ moves the track away from the slider: a shake of the slider leaves it there
+    for (int i = 0; i < 5; i++) tap(IN_B3);
+    CHECK(os.seq.track == 5);
+    in.fader = 2;
+    frame(&in);
+    CHECK(os.seq.track == 5);
 }
 
+// Shift + Pad 10 turns Timing Correct off, then back on at the note value it had.
 static void test_tc_toggle(void) {
     seq_fresh();
     os.seq.tc = TC_8T;
@@ -3257,17 +3387,25 @@ static void test_tc_toggle(void) {
     CHECK(os.seq.tc == TC_8T);
 }
 
-// Shift + Pad 9: the track mixer. Pads pick channels (bank B is 17 to 32), the slider sets the
+static void mixer_shortcut(void) {
+    struct input in = blank();
+    in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
+    frame(&in);
+    in = blank(), in.pad_release[8] = 1;
+    frame(&in);
+}
+
+// Shift + Pad 9 twice: the track mixer. Pads pick channels (bank B is 17 to 32), the slider sets the
 // level, the wheel the pan, and notes the track is playing follow.
 static void test_mixer(const char *shot_dir) {
     seq_fresh();
     os.seq.metronome = METRO_OFF;
     load_pad(0);
+    mixer_shortcut();
+    CHECK(os.screen == OS_MIXER && os.mixer_padview);
+    mixer_shortcut();
+    CHECK(os.screen == OS_MIXER && !os.mixer_padview && os.mixer_track == 0);
     struct input in = blank();
-    in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
-    frame(&in);
-    CHECK(os.screen == OS_MIXER && os.mixer_track == 0);
-    in = blank();
     in.pad_hit[5] = 100, in.pad_down[5] = 1; // pad A06: track 6, and no sound
     frame(&in);
     CHECK(os.mixer_track == 5 && voices() == 0);
@@ -4598,6 +4736,26 @@ static void test_live_looper(const char *shot_dir) {
     CHECK(k->count == notes);
     os.seq.repeat = 0, os.midi.local = 1, os.seq.sequence[0].track[0].type = TRACK_DRUM, os.seq.sequence[0].track[0].channel = 0;
 
+    // 16 Levels on a MIDI track goes out: the levels pad's note, Tune a semitone a pad from the
+    // root, Velocity a level a pad.
+    seq_stop(&os.seq, 1);
+    os.screen = OS_MAIN, os.bank = 0;
+    os.seq.sequence[0].track[0].type = TRACK_MIDI, os.seq.sequence[0].track[0].channel = 1;
+    os.levels_on = 1, os.levels_type = LEVELS_TUNE, os.levels_pad = 2, os.levels_root = 4;
+    for (int lv = 0; lv < 2; lv++) {
+        struct input hit = blank();
+        hit.pad_hit[9] = 100, hit.pad_down[9] = 1;
+        frame(&hit);
+        int want = lv == 0 ? seq_pad_note(2) + 5 : seq_pad_note(2);
+        CHECK(os.live_midi[9] == (1 << 8 | want));
+        hit = blank();
+        hit.pad_release[9] = 1;
+        frame(&hit);
+        CHECK(os.live_midi[9] < 0);
+        os.levels_type = LEVELS_VELOCITY;
+    }
+    os.levels_on = 0, os.seq.sequence[0].track[0].type = TRACK_DRUM, os.seq.sequence[0].track[0].channel = 0;
+
     // How long a take takes to become a sound: 10 s of stereo at 26.04 kHz, 12 bits, +12.
     struct recorder r;
     memset(&r, 0, sizeof r);
@@ -4782,8 +4940,14 @@ static void test_multi(const char *shot_dir) {
     int at_pno = file_at("PNO");
     CHECK(at_pno >= 0 && os.disk_ftype[at_pno] == DISK_PROGRAM && !os.disk_isdir[at_pno]); // a saved program's folder: one item
     os.disk_file = at_pno, os.disk_page = 1; // on the files page
-    tap(IN_B3); // <Load>
-    CHECK(os.disk_ask == 'P' && os.disk_type == DISK_PROGRAM);
+    os.disk_clear = 1;
+    tap(IN_B3);
+    CHECK(os.disk_ask == 'C');
+    frame(&idle);
+    if (shot_dir) write_shot(shot_dir, "disk_clear_ask");
+    tap(IN_B2); // No Clear goes to program selection and keeps the user's preference
+    CHECK(os.disk_clear && os.disk_ask == 'P' && os.disk_type == DISK_PROGRAM);
+    os.disk_clear = 0;
     os.disk_which = 3;
     frame(&idle);
     if (shot_dir) write_shot(shot_dir, "disk_load_program");
@@ -5459,9 +5623,119 @@ static void test_zones(const char *shot_dir) {
     for (int i = 0; i < 200; i++) render(128);
     frame(&idle);
     CHECK(os.zone_phase == ZP_ASSIGN);
+    // Before assigning, the pads play the zones: pad 2 the second.
+    int32_t second = os.zone_start[1];
+    in = blank();
+    in.pad_hit[1] = 100, in.pad_down[1] = 1;
+    frame(&in);
+    CHECK(os.zone_phase == ZP_ASSIGN && voice_on(-4) && os.zone_cur == 1 && os.zone_aud == 1 && !os.pads[1].s);
+    in = blank();
+    in.pad_hit[9] = 100, in.pad_down[9] = 1; // past the last chop: nothing
+    frame(&in);
+    CHECK(os.zone_cur == 1 && os.zone_phase == ZP_ASSIGN);
+    // B2 <Edit>: Edit Zones. Insert splits the selected zone; its start moves; Delete takes it out.
+    tap(IN_B2);
+    CHECK(os.zone_phase == ZP_EDIT && os.cursor_zones == 1);
+    // Exercise the wheel without advancing the audition playhead in the following shots.
+    struct ui zone_ui = {.px = px, .now_ms = 1000, .track_led = -1};
+    for (int fields = 0; fields <= 1; fields++) {
+        os.wheel_fields = fields;
+        int step = os.pads[os.selected].s->rate / 1000;
+        in = blank();
+        in.encoder = 1;
+        zones_frame(&os, &zone_ui, &in);
+        CHECK(os.cursor_zones == 1 && os.zone_start[1] == second + step);
+        in.shift = 1;
+        zones_frame(&os, &zone_ui, &in);
+        CHECK(os.cursor_zones == 1 && os.zone_start[1] == second + 11 * step);
+        os.zone_start[1] = second;
+        os.cursor_zones = 2;
+        in.encoder = -1;
+        zones_frame(&os, &zone_ui, &in);
+        CHECK(os.cursor_zones == 2 && os.zone_end_last == 40000 - 10 * step);
+        in.shift = 0;
+        zones_frame(&os, &zone_ui, &in);
+        CHECK(os.zone_end_last == 40000 - 11 * step);
+        os.zone_end_last = 0;
+        os.cursor_zones = 1;
+    }
+    os.wheel_fields = 0;
+    // SHIFT+B1 zooms in (not Delete), SHIFT+B2 out (not Insert); zoomed, K1 turns finer.
+    in = blank();
+    in.down = in.held = (1u << IN_B1) | (1u << IN_SHIFT), in.shift = 1;
+    frame(&in);
+    frame(&in);
+    CHECK(os.zone_zoom == 2 && os.zone_count == 2);
+    in = blank();
+    in.shift = 1, in.held = 1u << IN_SHIFT;
+    frame(&in);
+    if (shot_dir) write_shot(shot_dir, "zones_zoom");
+    int32_t before = os.zone_start[1];
+    os.knob_last[0] = 60;
+    in = blank();
+    in.knob_moved[0] = 1, in.knob[0] = 61; // one step: a 127th of the view, from where it is
+    frame(&in);
+    CHECK(os.zone_start[1] == before + (40000 >> 2) / 127);
+    os.zone_start[1] = before;
+    in = blank();
+    in.down = in.held = (1u << IN_B2) | (1u << IN_SHIFT), in.shift = 1;
+    frame(&in);
+    frame(&in);
+    CHECK(os.zone_zoom == 0 && os.zone_count == 2);
+    tap(IN_B2);
+    CHECK(os.zone_count == 3 && os.zone_cur == 2 && os.zone_start[1] == second && os.zone_start[2] > second);
+    int32_t mid = os.zone_start[2];
+    in = blank();
+    in.encoder = 1;
+    frame(&in);
+    CHECK(os.zone_start[2] > mid);
+    frame(&idle);
+    if (shot_dir) write_shot(shot_dir, "zones_edit");
+    // K1 the selected zone's start, K2 its end (the next one's start), each across its room,
+    // taking over once it reaches where the point is.
+    int32_t lo = os.zone_start[1] + 1, hi = 40000 - 1; // zone 3: from zone 2's start to the sound's end
+    int at = (int)((int64_t)(os.zone_start[2] - lo) * 127 / (hi - lo));
+    os.knob_last[0] = at - 1;
+    in = blank();
+    in.knob_moved[0] = 1, in.knob[0] = at + 1;
+    frame(&in);
+    in.knob[0] = 127 - 1; // near the top of its room
+    frame(&in);
+    CHECK(os.zone_start[2] > mid && os.zone_start[2] < 40000 && os.cursor_zones == 1);
+    os.zone_cur = 1; // zone 2: K2 moves its end, zone 3's start, back down
+    int32_t s3 = os.zone_start[2];
+    lo = os.zone_start[1] + 1, hi = 40000 - 1; // up to zone 3's end
+    at = (int)((int64_t)(s3 - lo) * 127 / (hi - lo));
+    os.knob_last[1] = at + 1;
+    in = blank();
+    in.knob_moved[1] = 1, in.knob[1] = at - 1;
+    frame(&in);
+    in.knob[1] = 20;
+    frame(&in);
+    CHECK(os.zone_start[2] < s3 && os.zone_start[2] > os.zone_start[1] && os.cursor_zones == 2);
+    os.zone_cur = 2; // the last zone: K2 sets where it ends, short of the sound's end
+    os.knob_last[1] = 126;
+    in = blank();
+    in.knob_moved[1] = 1, in.knob[1] = 127;
+    frame(&in);
+    in.knob[1] = 100;
+    frame(&in);
+    CHECK(os.zone_end_last > os.zone_start[2] && os.zone_end_last < 40000);
+    int32_t tail = os.zone_end_last;
+    os.zone_start[2] = tail - 10;
+    os.cursor_zones = 1; // Start, one click past the trimmed end
+    in = blank();
+    in.encoder = 1;
+    frame(&in);
+    CHECK(os.zone_start[2] == tail - 1 && os.zone_end_last == tail);
+    tap(IN_B1);
+    CHECK(os.zone_count == 2 && os.zone_start[1] == second && os.zone_cur == 1 && os.zone_end_last == tail);
+    tap(IN_B3); // <Done>
+    CHECK(os.zone_phase == ZP_ASSIGN);
     tap(IN_B3); // a new program
     CHECK(os.program == 1 && os.seq.sequence[0].track[0].kit == 1 && os.pads[0].s && os.pads[1].s && !os.pads[2].s);
     CHECK(os.pads[1].p.start > 19500 && os.pads[0].p.end == os.pads[1].p.start && os.pads[1].p.gate == 0);
+    CHECK(os.pads[1].p.end == tail); // the last zone ends where K2 put it
     os.screen = OS_MAIN;
 }
 
@@ -5631,10 +5905,134 @@ static float bus_peak(int bus, int blocks) {
     return p;
 }
 
+// Real panel messages, including hits below the usual vibration guard of 80.
+static void test_mixer_play_while_moving(void) {
+    seq_fresh();
+    os.seq.metronome = METRO_OFF;
+    os.knob_mode = KNOB_CATCH;
+    load_pad(0);
+    load_pad(3);
+    os.pads[3].p.volume = 55;
+    os_pad_push(&os, 3);
+    mixer_shortcut();
+    struct input_dev dev = {0};
+    struct ui u = {.px = px, .now_ms = 1000, .track_led = -1};
+    struct input in = blank();
+    os_frame(&u, &in, &os);
+    CHECK(os.mixer_padview && u.play_during_adjust);
+    dev.play_during_adjust = u.play_during_adjust;
+    input_begin(&in, &dev);
+    input_push(&dev, &in, (const unsigned char[]){0xB0, 20, 54});
+    input_push(&dev, &in, (const unsigned char[]){0xB0, 20, 64});
+    frame(&in);
+    CHECK(in.fader_moved && os.fader_last == 64);
+
+    // Crossing A04's stored level while picking it should play it at its own level.
+    input_begin(&in, &dev);
+    input_push(&dev, &in, (const unsigned char[]){0xB0, 20, 74});
+    input_push(&dev, &in, (const unsigned char[]){0x99, INPUT_PAD_NOTE[3], 65});
+    CHECK(in.fader_moved && in.pad_hit[3] == 65);
+    frame(&in);
+    CHECK(os.selected == 3 && voice_on(3) && out_peak(1) > 0.001f);
+    CHECK(os.pads[3].p.volume == 55 && !os.fader_caught && os.pads[0].p.volume == 100);
+    input_begin(&in, &dev);
+    input_push(&dev, &in, (const unsigned char[]){0x89, INPUT_PAD_NOTE[3], 0});
+    input_push(&dev, &in, (const unsigned char[]){0xB0, 20, 64});
+    frame(&in);
+    CHECK(os.fader_caught && os.pads[3].p.volume == 50);
+    engine_kill_all(&e);
+    render(256);
+    // Move and play the current pad together. Both actions must take effect.
+    input_begin(&in, &dev);
+    input_push(&dev, &in, (const unsigned char[]){0xB0, 20, 76});
+    input_push(&dev, &in, (const unsigned char[]){0x99, INPUT_PAD_NOTE[3], 110});
+    frame(&in);
+    CHECK(voice_on(3) && out_peak(1) > 0.01f && os.pads[3].p.volume == 76 * 100 / 127);
+
+    // Still inside the 300 ms mixer guard. A light hit plays, a brush does not.
+    input_begin(&in, &dev);
+    input_push(&dev, &in, (const unsigned char[]){0x99, INPUT_PAD_NOTE[2], 1});
+    input_push(&dev, &in, (const unsigned char[]){0x99, INPUT_PAD_NOTE[0], 65});
+    u.now_ms = 1050;
+    os_frame(&u, &in, &os);
+    render(128);
+    CHECK(in.pad_hit[2] < 0 && os.selected == 0 && voice_on(0));
+    mixer_shortcut();
+    u = (struct ui){.px = px, .now_ms = 1100, .track_led = -1};
+    in = blank();
+    os_frame(&u, &in, &os);
+    CHECK(os.screen == OS_MIXER && !os.mixer_padview && !u.play_during_adjust);
+}
+
+// Turn each send while auditioning. The message order within the frame can vary.
+static void test_live_send_knobs(void) {
+    seq_fresh();
+    rack_routing(&os, ROUTE_RACK);
+    os.knob_mode = KNOB_JUMP;
+    load_pad(0);
+    load_pad(1);
+    mixer_shortcut();
+    struct input_dev dev = {0};
+    struct ui u = {.px = px, .now_ms = 1000, .track_led = -1};
+    struct input in = blank();
+    os_frame(&u, &in, &os);
+    dev.play_during_adjust = u.play_during_adjust;
+    for (int b = 0; b < 3; b++) {
+        unsigned char cc[] = {0xB0, 16 + b, 54};
+        const unsigned char hit[] = {0x99, INPUT_PAD_NOTE[0], 65};
+        input_begin(&in, &dev);
+        input_push(&dev, &in, cc);
+        if (b == 1) input_push(&dev, &in, hit);
+        cc[2] = 64;
+        input_push(&dev, &in, cc);
+        if (b != 1) input_push(&dev, &in, hit);
+        CHECK(in.knob_moved[b] && in.pad_hit[0] == 65);
+        frame(&in);
+        CHECK(voice_on(0) && out_peak(1) > 0.001f);
+        CHECK(os.pads[0].p.send[b] == 50 && bus_peak(b, 2) > 0.001f);
+        input_begin(&in, &dev);
+        input_push(&dev, &in, (const unsigned char[]){0x89, INPUT_PAD_NOTE[0], 0});
+        frame(&in);
+        engine_kill_all(&e);
+        render(256);
+    }
+    // A simultaneous switch keeps the destination's own settings even in JUMP.
+    input_begin(&in, &dev);
+    for (int b = 0; b < 3; b++) input_push(&dev, &in, (const unsigned char[]){0xB0, 16 + b, 72});
+    input_push(&dev, &in, (const unsigned char[]){0x99, INPUT_PAD_NOTE[1], 65});
+    frame(&in);
+    CHECK(os.selected == 1 && voice_on(1) && out_peak(1) > 0.001f);
+    for (int b = 0; b < 3; b++) CHECK(!os.pads[1].p.send[b] && os.pads[0].p.send[b] == 50);
+}
+
+static void test_play_during_adjust(void) {
+    const int pages[] = {OS_MAIN, OS_SAMPLE, OS_INFX};
+    for (size_t j = 0; j < sizeof pages / sizeof pages[0]; j++) {
+        seq_fresh();
+        load_pad(0);
+        os.screen = pages[j];
+        struct ui u = {.px = px, .now_ms = 1000, .track_led = -1};
+        struct input in = blank();
+        os_frame(&u, &in, &os);
+        struct input_dev dev = {.play_during_adjust = u.play_during_adjust};
+        input_begin(&in, &dev);
+        input_push(&dev, &in, (const unsigned char[]){0xB0, 17, 54});
+        input_push(&dev, &in, (const unsigned char[]){0xB0, 17, 64});
+        input_push(&dev, &in, (const unsigned char[]){0x99, INPUT_PAD_NOTE[0], 65});
+        CHECK(in.knob_moved[1] && in.pad_hit[0] == 65);
+        frame(&in);
+        CHECK(voice_on(0) && out_peak(1) > 0.001f);
+        input_begin(&in, &dev);
+        input_push(&dev, &in, (const unsigned char[]){0x90, 49, 127}); // SHIFT: keep shortcut protection
+        input_push(&dev, &in, (const unsigned char[]){0x99, INPUT_PAD_NOTE[1], 65});
+        CHECK(in.pad_hit[1] < 0 && dev.rejected == 1);
+    }
+}
+
 static void test_mixer_pads(const char *shot_dir) {
     seq_fresh();
     os.seq.metronome = METRO_OFF;
-    os.mixer_pads = 1; // as os_init leaves it (seq_fresh has the tracks)
+    CHECK(!os.mixer_pads); // seq_fresh simulates a previous visit to the tracks
     rack_routing(&os, ROUTE_RACK); // FX Routing SIMPLE: K1-K3 are the pad's sends
     load_pad(0);
     load_pad(3);
@@ -5749,23 +6147,31 @@ static void test_mixer_pads(const char *shot_dir) {
     CHECK(os.screen == OS_MIXER && os.mixer_padview && os.mixer_pads == 1);
     in = blank(), in.pad_release[8] = 1, frame(&in);
     { // The track mixer takes PAD BANK for its tracks; the pads' bank is back on leaving it.
-        os.screen = OS_MAIN, os.bank = 2, os.mixer_pads = 0, os.seq.track = 0;
-        in = blank();
-        in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
-        frame(&in);
+        os.bank = 2, os.seq.track = 0;
+        os_select_pad(&os, 36);
+        mixer_shortcut();
         CHECK(os.screen == OS_MIXER && !os.mixer_padview && os.bank == 0 && os.mixer_track == 0);
-        in = blank(), in.pad_release[8] = 1, frame(&in);
         tap(IN_PAD_BANK);
         CHECK(os.bank == 1 && os.mixer_track == 16);
         os.screen = OS_MAIN;
         in = blank(), frame(&in);
         CHECK(os.bank == 2);
-        os.bank = 0, os.mixer_pads = 1;
-        in = blank();
-        in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
-        frame(&in);
+        CHECK(!os.mixer_pads);
+        mixer_shortcut();
+        CHECK(os.screen == OS_MIXER && os.mixer_padview && os.bank == 2 && os.selected == 36);
+        mixer_shortcut();
+        mixer_shortcut();
+        CHECK(os.screen == OS_OUTS);
+        os.outs_by_track = 0;
+        tap(IN_B1);
         CHECK(os.screen == OS_MIXER && os.mixer_padview);
-        in = blank(), in.pad_release[8] = 1, frame(&in);
+        os.screen = OS_MAIN;
+        os.seq.sequence[0].track[0].type = TRACK_MIDI;
+        mixer_shortcut();
+        CHECK(os.screen == OS_MIXER && !os.mixer_padview);
+        os.seq.sequence[0].track[0].type = TRACK_DRUM;
+        frame(&in);
+        CHECK(os.mixer_padview);
     }
     // An S600 program is one instrument across the pads: the tracks show instead.
     os_program_set_s600(&os, 0, PROG_S600);
@@ -5790,9 +6196,9 @@ static void test_track_eq(const char *shot_dir) {
     struct seq_track *k = &os.seq.sequence[0].track[0];
     seq_add_note(&os.seq, 0, 0, 0, 0, 127, 300);
     struct input in = blank();
-    in.pad_hit[8] = 100, in.shift = 1, in.held = 1u << IN_SHIFT;
-    frame(&in);
-    CHECK(os.screen == OS_MIXER && k->eq.type == EQ_1073 && k->eq.lf == 110);
+    mixer_shortcut();
+    mixer_shortcut();
+    CHECK(os.screen == OS_MIXER && !os.mixer_padview && k->eq.type == EQ_1073 && k->eq.lf == 110);
     seq_play(&os.seq, 1);
     for (int i = 0; i < 20; i++) render(128);
     float flat = out_peak(20);
@@ -7670,7 +8076,7 @@ static void wav_add_chunk(const char *path, const char *id, const void *body, ui
 // A modern MPC's drum program (.xpm): pad for pad, the loudest layer each; a chain WAV's slice
 // (from its slic chunk, else its atem JSON) cut out as a sound of its own, or the whole sample
 // trimmed when the slice is most of it; level, pan and tuning of the pad and layer together.
-static void test_xpm(void) {
+static void test_xpm(const char *shot_dir) {
     seq_fresh();
     char dir[] = "/tmp/claude-mpc-xpm-XXXXXX";
     CHECK(mkdtemp(dir) != 0);
@@ -7767,6 +8173,101 @@ static void test_xpm(void) {
         CHECK(l->s && fabsf(l->s->data[0] - 0.999f) < 1e-5f && l->p.volume == 71); // 2.0 brought to 0.999: 50 * sqrt(2.002)
         snprintf(p, sizeof p, "%s/My Kit.xpm", dir);
     }
+    { // LOAD's list: a file plays before it is loaded; on a kit the pads play it
+        snprintf(p, sizeof p, "%s/card", dir);
+        mkdir(p, 0755);
+        char data[700];
+        snprintf(data, sizeof data, "%s/MPC600S", p);
+        mkdir(data, 0755);
+        const char *was = os.data_dir;
+        os.data_dir = data;
+        snprintf(os.disk_load_at, sizeof os.disk_load_at, "%s", dir);
+        snprintf(p, sizeof p, "%s/My Kit.xpm", dir);
+        // One pad at a time, the same as the program loaded.
+        struct sample *one = 0;
+        struct pad_params op;
+        CHECK(disk_xpm_pad_load(p, -1, XPM_LOUDEST, &one, &op) == 0 && one && one->frames == 250 && op.volume == 50 && op.fine == -70);
+        sample_free(one);
+        CHECK(disk_xpm_pad_load(p, 2, XPM_LOUDEST, &one, &op) == 2 && one->frames == 1000 && op.start == 10 && op.end == 301 && op.gate);
+        sample_free(one);
+        CHECK(disk_xpm_pad_load(p, 6, XPM_MIX, &one, &op) == 6 && one->channels == 2 && one->frames == 500 && op.volume == 100);
+        sample_free(one);
+        CHECK(disk_xpm_pad_load(p, 1, XPM_LOUDEST, &one, &op) == -3 && !one);  // no sound on it
+        CHECK(disk_xpm_pad_load(p, 4, XPM_LOUDEST, &one, &op) == -3 && !one);  // its WAV is not there
+        snprintf(p, sizeof p, "%s/Snare.wav", dir);
+        CHECK(disk_xpm_pad_load(p, -1, XPM_LOUDEST, &one, &op) == -1 && !one); // not an XPM
+
+        engine_kill_all(os.engine);
+        render(64);
+        os.disk_typed = 0, os.preview_on = 1, os.disk_clear = 0, os.disk_xpm_layers = XPM_LOUDEST, os.bank = 0, os.selected = 9;
+        disk_open(&os, DISK_LOAD, DISK_PROJECT);
+        os.disk_page = 1, os.disk_file = file_at("Snare.wav");
+        CHECK(os.disk_file > 0);
+        struct ui now = {.px = px, .now_ms = 50000, .track_led = -1};
+        struct input k = blank();
+        os_frame(&now, &k, &os);
+        CHECK(os.lp_at == 50180 && !os.lp_s); // not before the bar has rested
+        now.now_ms = 50200, k = blank(), os_frame(&now, &k, &os);
+        render(1);
+        CHECK(os.lp_s && os.lp_s->frames == 1000 && !os.lp_kit && voices() == 1);
+        os.disk_file = file_at("My Kit.xpm"); // the kit: the last sound stops, its first pad plays
+        now.now_ms = 50300, k = blank(), os_frame(&now, &k, &os);
+        CHECK(!os.lp_s && os.lp_at == 50480);
+        now.now_ms = 50500, k = blank(), os_frame(&now, &k, &os);
+        render(1);
+        CHECK(os.lp_s && os.lp_s->frames == 250 && os.lp_kit && voices() == 1);
+        k = blank(), now.now_ms = 50510, os_frame(&now, &k, &os);
+        if (shot_dir) write_shot(shot_dir, "disk_preview");
+        int notes = os.seq.sequence[os.seq.current].track[0].count;
+        k = blank(), k.pad_hit[2] = 90, k.pad_down[2] = 1; // pad 3, held while pressed
+        os_frame(&now, &k, &os);
+        render(1);
+        CHECK(os.lp_pad[2].pad == 2 && os.lp_pad[2].s && voices() >= 1 && voice_of(os.lp_pad[2].s) && !os.lp_s);
+        CHECK(os.selected == 9 && os.seq.sequence[os.seq.current].track[0].count == notes && !os.programs[0].pads[2].s == !os.pads[2].s);
+        int held = voice_of(os.lp_pad[2].s)->stage;
+        k = blank(), k.pad_release[2] = 1, os_frame(&now, &k, &os); // let go: its release
+        render(1);
+        CHECK(!voice_of(os.lp_pad[2].s) || voice_of(os.lp_pad[2].s)->stage != held);
+        render(1024);
+        k = blank(), k.pad_hit[1] = 90, os_frame(&now, &k, &os); // an empty pad: nothing
+        render(64);
+        CHECK(os.lp_pad[1].pad == 1 && !os.lp_pad[1].s && voices() == 0);
+        k = blank(), k.down = k.held = 1u << IN_B2; // B2 <Prev On>: off
+        os_frame(&now, &k, &os);
+        CHECK(!os.preview_on && !os.lp_kit && os.disk_page == 1 && !os.lp_pad[2].s);
+        if (shot_dir) write_shot(shot_dir, "disk_preview_off");
+        os_frame(&now, &k, &os); // and on: it plays again
+        CHECK(os.preview_on && os.lp_at);
+        now.now_ms += 200, k = blank(), os_frame(&now, &k, &os);
+        CHECK(os.lp_kit);
+        k = blank(), k.down = k.held = 1u << IN_B3, os_frame(&now, &k, &os); // <Load>: into which program?
+        CHECK(os.disk_ask == 'P' && os.lp_kit);
+        os.disk_which = 5;
+        os_frame(&now, &k, &os); // <Yes>
+        if (shot_dir) write_shot(shot_dir, "disk_xpm_yes");
+        k = blank(), os_frame(&now, &k, &os), os_frame(&now, &k, &os);
+        CHECK(os.programs[5].pads[2].s && !os.lp_kit && !os.lp_s && !os.lp_at && os.lp_loaded); // the pads: the program's
+        now.now_ms += 1000, k = blank(), os_frame(&now, &k, &os);
+        CHECK(!os.lp_kit && !os.lp_s && os.disk_page == 1); // loaded: not played over again
+        // Clear all YES: an .xpm never asks it; straight to which program, nothing else cleared.
+        os.disk_clear = 1, os.disk_file = file_at("My Kit.xpm");
+        k = blank(), k.down = k.held = 1u << IN_B3, os_frame(&now, &k, &os);
+        CHECK(os.disk_ask == 'P');
+        os.disk_which = 6;
+        k = blank(), k.down = k.held = 1u << IN_B3, os_frame(&now, &k, &os); // <Yes>
+        k = blank(), os_frame(&now, &k, &os), os_frame(&now, &k, &os);
+        CHECK(os.programs[6].pads[2].s && os.programs[5].pads[2].s); // Program 06 kept
+        os.disk_clear = 0;
+        os.disk_file = file_at("Snare.wav");
+        os_frame(&now, &k, &os);
+        CHECK(os.lp_at);
+        os.screen = OS_MAIN, os_frame(&now, &k, &os); // left: nothing waits
+        CHECK(!os.lp_at && !os.lp_key[0]);
+        os.data_dir = was;
+        render(64);
+        os_set_program(&os, 0);
+        os.seq.sequence[os.seq.current].track[os.seq.track].kit = 0;
+    }
     // Saved as an XPM and loaded back: the same pads. Two pads playing one sound: one WAV.
     os_set_program(&os, 3);
     os_pad_load(&os, 7, os.programs[3].pads[2].s, "Snare");
@@ -7792,6 +8293,33 @@ static void test_xpm(void) {
     snprintf(p, sizeof p, "%s/MyKit/Snare.WAV", dir);
     CHECK(access(p, F_OK) == 0);
     snprintf(p, sizeof p, "%s/My Kit.xpm", dir);
+    struct sample *prior = os.programs[4].pads[2].s;
+    int selected_program = os.program;
+    f = fopen(p, "wb");
+    fputs("<MPCVObject><Program type=\"Drum\"><Instruments><Instrument number=\"1\"><Layers>"
+          "<Layer number=\"1\"><Active>True</Active><SampleName>Absent</SampleName></Layer>"
+          "</Layers></Instrument></Instruments></Program></MPCVObject>", f);
+    fclose(f);
+    CHECK(disk_xpm_program_load(&os, 4, p, XPM_LOUDEST, &layers, &mixed) == 0 && os.mpc_missing == 1);
+    CHECK(prior && os.programs[4].pads[2].s == prior && os.programs[4].pads[7].s == prior);
+    CHECK(os.program == selected_program && !strcmp(os.programs[4].name, "Kit & Co"));
+    {
+        const char *was = os.data_dir;
+        os.data_dir = dir;
+        strcpy(os.disk_load_at, dir);
+        disk_open(&os, DISK_LOAD, DISK_PROJECT);
+        os.disk_page = 1, os.disk_file = file_at("My Kit.xpm");
+        tap(IN_B3);
+        CHECK(os.disk_ask == 'P');
+        os.disk_which = 4;
+        tap(IN_B3);
+        struct input idle = blank();
+        frame(&idle);
+        CHECK(os.mpc_missing == 1 && os.programs[4].pads[2].s == prior);
+        CHECK(os.program == selected_program && os.seq.sequence[os.seq.current].track[os.seq.track].kit == 0);
+        os.screen = OS_MAIN;
+        os.data_dir = was;
+    }
     // Not a drum program; not an XPM.
     f = fopen(p, "wb");
     fputs("<MPCVObject><Program type=\"Keygroup\"><Instruments></Instruments></Program></MPCVObject>", f);
@@ -8022,7 +8550,7 @@ static void test_seq_files(const char *shot_dir) {
         { // Type is still there to narrow the list: MPC 2500 PROGRAM shows only the .PGM; turned back to ALL FILES, everything
             os.disk_typed = 1;
             disk_open(&os, DISK_LOAD, DISK_MPCPGM);
-            CHECK(os.disk_nfiles == 2 && !strcmp(os.disk_files[1], "TESTPGM"));
+            CHECK(os.disk_nfiles == 2 && !strcmp(os.disk_files[1], "TESTPGM.PGM"));
             os.disk_page = 0, os.disk_cursor = 1; // Type
             in = blank();
             in.encoder = -DISK_MPCPGM - 1; // past the first type: ALL FILES
@@ -8461,6 +8989,24 @@ static void test_repeat_held_pad(void) {
     in.up = 1u << IN_NOTE_REPEAT;
     frame(&in);
     CHECK(!os.seq.repeat);
+
+    for (int held = 0; held < 2; held++) {
+        seq_fresh();
+        os.seq.sequence[0].track[0].type = TRACK_MIDI;
+        os.seq.sequence[0].track[0].channel = 1;
+        os.levels_on = 1, os.levels_pad = 3, os.levels_type = LEVELS_VELOCITY;
+        in = blank();
+        in.pad_hit[0] = 100, in.pad_down[0] = 1;
+        if (!held) in.down = in.held = 1u << IN_NOTE_REPEAT;
+        frame(&in);
+        if (held) {
+            in = blank();
+            in.pad_down[0] = 1;
+            in.down = in.held = 1u << IN_NOTE_REPEAT;
+            frame(&in);
+        }
+        CHECK(os.seq.rep[0].on && os.seq.rep[0].vel == 7 && os.seq.rep[0].note == seq_pad_note(3));
+    }
 }
 
 static long long progress_done, progress_total;
@@ -8470,6 +9016,285 @@ static void progress_seen(void *ctx, long long done, long long total) {
     (void)ctx;
     if (done < progress_done) progress_back = 1;
     progress_done = done, progress_total = total, progress_calls++;
+}
+
+static int file_exists(const char *p) {
+    return access(p, F_OK) == 0;
+}
+
+static void test_load_long_names(void) {
+    seq_fresh();
+    load_pad(0);
+    char dir[] = "/tmp/mpc-long-XXXXXX", prefix[64], short_path[512], long_path[512], path[700], key[800];
+    CHECK(mkdtemp(dir) != NULL);
+    memset(prefix, 'a', 63);
+    prefix[63] = 0;
+    snprintf(short_path, sizeof short_path, "%s/%s.wav", dir, prefix);
+    snprintf(long_path, sizeof long_path, "%s/%smore.WAV", dir, prefix);
+    CHECK(wav_save(short_path, os.pads[0].s, 16) == 0);
+    CHECK(wav_save(long_path, os.pads[0].s, 24) == 0);
+    os.data_dir = dir;
+    os.disk_typed = 1;
+    snprintf(os.disk_load_at, sizeof os.disk_load_at, "%s", dir);
+    disk_open(&os, DISK_LOAD, DISK_SAMPLE);
+    os.disk_page = 1;
+    CHECK(os.disk_nfiles == 3);
+    os.disk_file = 1;
+    CHECK(disk_highlighted(&os, key, sizeof key, path, sizeof path) == DISK_SAMPLE && !strcmp(path, short_path));
+    os.disk_file = 2;
+    CHECK(disk_highlighted(&os, key, sizeof key, path, sizeof path) == DISK_SAMPLE && !strcmp(path, long_path));
+    shift_tap(IN_B2);
+    CHECK(os.disk_ask == 'D');
+    tap(IN_B3);
+    struct input in = blank();
+    frame(&in);
+    CHECK(file_exists(short_path) && !file_exists(long_path));
+    unlink(short_path);
+    rmdir(dir);
+    os.data_dir = NULL;
+}
+
+static void test_disk_feedback(void) {
+    seq_fresh();
+    char dir[] = "/tmp/mpc-questions-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    os.data_dir = dir;
+    for (int i = 0; i < OS_PROGRAMS; i++) {
+        os_set_program(&os, i);
+        load_pad(0);
+    }
+    os_set_program(&os, 0);
+    disk_open(&os, DISK_LOAD, DISK_PROGRAM);
+    os.disk_type = DISK_PROGRAM;
+    os.disk_page = 1;
+    struct ui u = {.px = px, .now_ms = 1000};
+    struct input in = blank();
+    os_toast(&os, &u, "Old message");
+    os.disk_ask = 'P';
+    frame(&in);
+    CHECK(!os.toast_until);
+    tap(IN_B2);
+    frame(&in);
+    CHECK(os.disk_ask == 'P' && os.toast_until > 1000 && !strcmp(os.toast, "No empty program"));
+    os.imp = calloc(1, sizeof *os.imp);
+    os.imp->nseq = 1;
+    os.imp->seq = calloc(1, sizeof *os.imp->seq);
+    os.imp->seq[0].ntracks = 1;
+    os.disk_ask = 'T';
+    tap(IN_B3);
+    frame(&in);
+    CHECK(os.disk_ask == 'T' && os.toast_until > 1000 && !strcmp(os.toast, "Choose a track first"));
+    tap(IN_B1);
+    os.data_dir = NULL;
+    rmdir(dir);
+}
+
+static void test_fx_chain_io(void) {
+    seq_fresh();
+    char dir[] = "/tmp/mpc-chain-XXXXXX", path[256];
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(path, sizeof path, "%s/test.fxc", dir);
+    rack_routing(&os, ROUTE_CLASSIC);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (!f) return;
+    fprintf(f, "mpc600s fx chain 1\n0\n");
+    for (int i = 0; i < FX_SLOTS; i++)
+        fprintf(f, "%d -500 500 35\n", i == 0 ? FX_A_HALL : i == 4 ? FX_OFF : FX_JUNO);
+    fclose(f);
+    CHECK(infx_chain_load(&os, path, 0) == !fx_has_asr());
+    CHECK(os.fx.type[1] == FX_JUNO && os.fx.p[1][0] == 0 && os.fx.p[1][1] == 127 && os.fx.p[1][2] == 35);
+    int type = fx_has_asr() ? FX_A_HALL : FX_JUNO;
+    int n = fx_param_count(type);
+    if (fx_has_asr()) {
+        CHECK(n > 3 && os.fx.type[0] == type);
+        for (int k = 3; k < n; k++) CHECK(os.fx.p[0][k] == fx_param_default(type, k));
+    }
+    os.fx.type[0] = type;
+    int values[FX_PARAMS];
+    for (int k = 0; k < n; k++) {
+        values[k] = fx_param_lo(type, k) < 0 ? fx_param_lo(type, k) : fx_param_hi(type, k);
+        os.fx.p[0][k] = values[k];
+    }
+    CHECK(infx_chain_save(&os, path, 0) == 0);
+    infx_load_preset(&os, 0);
+    CHECK(infx_chain_load(&os, path, 0) == 0 && os.fx.type[0] == type);
+    for (int k = 0; k < n; k++) CHECK(os.fx.p[0][k] == values[k]);
+    rack_routing(&os, ROUTE_RACK);
+    os.fx.type[4] = FX_ROOM;
+    CHECK(infx_chain_load(&os, path, 0) == FX_SLOTS - FXE_INPUTS - 1);
+    CHECK(os.fx.type[0] == type && os.fx.type[1] == FX_JUNO && os.fx.type[2] == FX_JUNO);
+    for (int i = FXE_INPUTS; i < FX_SLOTS; i++) CHECK(os.fx.type[i] == FX_OFF && os.fx_cfg[FXM_INPUT].type[i] == FX_OFF);
+    CHECK(infx_chain_load(&os, path, 1) == FX_CHAIN_CLASSIC_ONLY);
+    os.data_dir = dir;
+    struct input idle = blank();
+    CHECK(disk_load_file(&os, dir, "test.fxc") == 0);
+    frame(&idle);
+    frame(&idle);
+    CHECK(os.toast_until > 1000 && !strcmp(os.toast, "Loaded, 5 FX skipped"));
+    char track[256];
+    snprintf(track, sizeof track, "%s/test.tfx", dir);
+    CHECK(rename(path, track) == 0 && disk_load_file(&os, dir, "test.tfx") == 0);
+    frame(&idle);
+    frame(&idle);
+    CHECK(os.toast_until > 1000 && !strcmp(os.toast, "Track FX needs CLASSIC"));
+    os.data_dir = NULL;
+    unlink(track);
+    f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "mpc600s fx chain 2\n0\n0 0\n%d %d\n", FX_ROOM, FX_PARAMS + 1);
+        fclose(f);
+        CHECK(infx_chain_load(&os, path, 0) == -1 && os.fx.type[0] == type);
+    }
+    unlink(path);
+    rmdir(dir);
+}
+
+static void test_stem_switches(void) {
+    seq_fresh();
+    load_pad(0);
+    load_pad(1);
+    char dir[] = "/tmp/mpc-switch-XXXXXX", path[256];
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(path, sizeof path, "%s/stem.wav", dir);
+    struct seq *sq = &os.seq;
+    sq->sequence[0].bars = 1;
+    CHECK(seq_add_note(sq, 0, 0, 0, 0, 100, 96) == 0);
+    CHECK(seq_add_note(sq, 0, 1, 0, 1, 100, 96) == 0);
+    sq->mode = SEQ_OVERDUB, sq->pos = 0;
+    CHECK(seq_record_switch(sq, 1, AUTO_TSOLO, 0, 1, 0));
+    sq->mode = SEQ_STOPPED;
+    struct seq_auto *a = sq->sequence[0].track[1].autos;
+    int switches[] = {AUTO_TSOLO, AUTO_PMUTE, AUTO_PSOLO, AUTO_TMUTE};
+    for (int i = 0; i < 4; i++) {
+        a->param = switches[i];
+        a->pad = a->param == AUTO_PSOLO;
+        CHECK(export_render(&os, sq, -1, 0, 0, 1, path, NULL) == 0);
+        struct sample *stem = wav_load(path);
+        CHECK(stem && stem->frames > 4000 && (fabsf(stem->data[4000]) > 0.01f) == (switches[i] == AUTO_TMUTE));
+        sample_free(stem);
+    }
+    CHECK(sq->sequence[0].track[1].count == 1 && sq->sequence[0].track[1].nauto == 1);
+    unlink(path);
+    rmdir(dir);
+}
+
+static void test_replace_export(void) {
+    seq_fresh();
+    load_pad(0);
+    char dir[] = "/tmp/mpc-replace-XXXXXX", old[256], next[256], mix[256], own[256];
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(old, sizeof old, "%s/T01 Old.wav", dir);
+    snprintf(next, sizeof next, "%s/T01 New.wav", dir);
+    snprintf(mix, sizeof mix, "%s/Mix.wav", dir);
+    snprintf(own, sizeof own, "%s/T02 Personal.wav", dir);
+    os.seq.sequence[0].bars = 1;
+    CHECK(seq_add_note(&os.seq, 0, 0, 0, 0, 100, 96) == 0);
+    strcpy(os.seq.sequence[0].track[0].name, "Old");
+    CHECK(wav_save(own, os.pads[0].s, 16) == 0);
+    CHECK(disk_export(&os, -1, 0, 2, 1, dir) == 2 && file_exists(old) && file_exists(mix));
+    CHECK(disk_export(&os, -1, 0, 0, 1, dir) == 1 && file_exists(old));
+    strcpy(os.seq.sequence[0].track[0].name, "New");
+    CHECK(mkdir(next, 0755) == 0); // force a failed render before retiring any files
+    CHECK(disk_export(&os, -1, 0, 2, 0, dir) < 0 && file_exists(old) && file_exists(mix));
+    CHECK(rmdir(next) == 0);
+    CHECK(disk_export(&os, -1, 0, 2, 0, dir) == 1);
+    CHECK(file_exists(next) && !file_exists(old) && file_exists(mix) && file_exists(own));
+    CHECK(wav_save(next, os.pads[0].s, 16) == 0); // user replaced a previously exported stem
+    CHECK(disk_export(&os, -1, 0, 0, 1, dir) == 1 && file_exists(next) && file_exists(own));
+    strcpy(os.seq.sequence[0].track[0].name, "Old");
+    CHECK(disk_export(&os, -1, 0, 2, 0, dir) == 1 && file_exists(next) && file_exists(old));
+    unlink(old);
+    unlink(mix);
+    unlink(next);
+    unlink(own);
+    snprintf(old, sizeof old, "%s/.mpc600s-export", dir);
+    unlink(old);
+    rmdir(dir);
+}
+
+static void test_storage_recovery(void) {
+    seq_fresh();
+    char dir[] = "/tmp/mpc-recovery-XXXXXX", path[256];
+    CHECK(mkdtemp(dir) != NULL);
+    load_pad(1);
+    struct sample *original = os.pads[1].s;
+    struct seq *sq = &os.seq;
+    struct seq_track *track = sq->sequence[0].track;
+    sq->sequence[0].bars = 1;
+    strcpy(track[0].name, "Silent");
+    CHECK(seq_add_note(sq, 0, 0, 0, 0, 100, 96) == 0);
+    CHECK(seq_add_note(sq, 0, 1, 24, 1, 100, 96) == 0);
+    sq->mode = SEQ_OVERDUB, sq->pos = 96;
+    CHECK(seq_record_switch(sq, 1, AUTO_TMUTE, 0, 1, 0));
+    sq->mode = SEQ_STOPPED;
+    struct seq *copy = seq_snapshot(sq, 0);
+    CHECK(copy && copy->sequence[0].track[0].notes != track[0].notes &&
+          copy->sequence[0].track[1].autos != track[1].autos);
+    seq_snapshot_free(copy);
+    CHECK(disk_export(&os, -1, 0, 2, 0, dir) == 2);
+    snprintf(path, sizeof path, "%s/T01 Silent.wav", dir);
+    struct sample *stem = wav_load(path);
+    float peak = 0;
+    if (stem)
+        for (int i = 0; i < stem->frames * stem->channels; i++) peak = fmaxf(peak, fabsf(stem->data[i]));
+    CHECK(stem && stem->frames > ENGINE_RATE * 2 && peak == 0);
+    sample_free(stem);
+
+    // At 120 BPM a quarter note ends at frame 22050. A 1024-frame render released
+    // the first gate at 21504, leaving silence well before the second hit.
+    os.pads[1].p.gate = 1;
+    sq->sequence[0].tempo10 = 1200;
+    CHECK(seq_add_note(sq, 0, 2, 0, 1, 127, 96) == 0);
+    CHECK(seq_add_note(sq, 0, 2, 96, 1, 127, 96) == 0);
+    char adjacent[256];
+    snprintf(adjacent, sizeof adjacent, "%s/adjacent.wav", dir);
+    CHECK(export_render(&os, sq, -1, 0, 2, 1, adjacent, NULL) == 0);
+    stem = wav_load(adjacent);
+    CHECK(stem && stem->channels == 1 && stem->frames > 22200 &&
+          fabsf(stem->data[21900]) > 0.01f && fabsf(stem->data[22200]) > 0.01f);
+    sample_free(stem);
+    unlink(adjacent);
+
+    // A failed sync must neither advance the bar nor replace the destination.
+    struct wav_writer w = {0};
+    CHECK(wav_begin(&w, path, 1, ENGINE_RATE, 16) == 0);
+    if (w.file.f) {
+        save_progress_begin(2, progress_seen, NULL);
+        CHECK(wav_append(&w, original->data, 1) == 0);
+        CHECK(close(fileno(w.file.f)) == 0);
+        CHECK(wav_finish(&w, 1) != 0 && progress_done == 0);
+        save_progress_end();
+        stem = wav_load(path);
+        CHECK(stem && stem->channels == 2);
+        sample_free(stem);
+    }
+    snprintf(path, sizeof path, "%s/project.bin", dir);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        CHECK(fwrite("M6P1\0\0\0\0", 1, 8, f) == 8);
+        fclose(f);
+        CHECK(disk_project_load(&os, dir) != 0);
+        CHECK(os.pads[1].s == original && track[0].count == 1 && track[1].nauto == 2);
+    }
+    CHECK(disk_project_save(&os, dir) == 0);
+    struct stat st;
+    CHECK(stat(path, &st) == 0 && truncate(path, st.st_size - 1) == 0);
+    CHECK(disk_project_load(&os, dir) != 0 && os.pads[1].s == original && track[0].count == 1);
+    load_pad(2);
+    os_memory_add(&os, original, "Shared");
+    CHECK(disk_project_save(&os, dir) == 0);
+    CHECK(disk_program_save(&os, 0, dir) == 0);
+    snprintf(path, sizeof path, "%s/samples/000.wav", dir);
+    CHECK(truncate(path, 48) == 0);
+    CHECK(disk_project_load(&os, dir) == 0 && os.missing_sounds == 1 && !os.pads[1].s &&
+          os.pads[2].s && !os.nmemory && track[0].count == 1);
+    CHECK(unlink(path) == 0);
+    CHECK(disk_project_load(&os, dir) == 0 && os.missing_sounds == 1 && !os.pads[1].s && os.pads[2].s && track[0].count == 1);
+    CHECK(disk_program_load(&os, 2, dir) == 0 && os.missing_sounds == 1 &&
+          !os.programs[2].pads[1].s && os.programs[2].pads[2].s);
+
 }
 
 // Saving shows how far it is: the sound files count their bytes as they reach the card, and the
@@ -8729,12 +9554,16 @@ static void test_layout_xl(const char *shot_dir) {
     in.encoder = 1;
     frame(&in);
     CHECK(os.layout == LAYOUT_2000XL && lcd_layout == LAYOUT_2000XL);
-    if (shot_dir) write_shot(shot_dir, "prefs_layout");
     char line[200];
     prefs_save_line(&os, line, sizeof line);
     os.layout = 0;
     prefs_load_line(&os, line);
     CHECK(os.layout == LAYOUT_2000XL && lcd_layout == LAYOUT_2000XL);
+    if (shot_dir) {
+        in = blank();
+        frame(&in); // show the requested layout after testing the switch
+        write_shot(shot_dir, "prefs_layout");
+    }
     os.screen = OS_MAIN;
     sq->track = 0;
     in = blank();
@@ -9283,6 +10112,23 @@ static void test_fx_modes(const char *shot_dir) {
         CHECK(inserts_used(&os) == 0);
         inserts_load_line(&os, line);
         CHECK(atomic_load(&os.ins.type[0]) == FX_DS1 && atomic_load(&os.ins.track[0]) == 1 && atomic_load(&os.ins.p[0][0]) == 127);
+        { // All eight rows full (the Effects page has no slot budget): reverbs, KLON, VINYL SIM
+          // and 3-BAND EQ last. All eight come back (2.2J: the load kept 8 slots' worth, the rest lost).
+            int ty[FX_INSERTS] = {FX_MPC_HALL, FX_ROOM, FX_PLATE, FX_SPRING, FX_GATED, FX_KLON, FX_VINYL, FX_EQ3};
+            if (fx_has_asr()) ty[0] = FX_A_HALL;
+            char big[1600];
+            for (int i = 0; i < FX_INSERTS; i++) {
+                atomic_store(&os.ins.track[i], 1 + i / 4), atomic_store(&os.ins.pos[i], i % 4), atomic_store(&os.ins.type[i], ty[i]);
+                for (int k = 0; k < FX_PARAMS; k++) atomic_store(&os.ins.p[i][k], fx_param_default(ty[i], k));
+            }
+            inserts_save_line(&os, big, sizeof big);
+            inserts_load_line(&os, "");
+            inserts_load_line(&os, big);
+            int all = 1;
+            for (int i = 0; i < FX_INSERTS; i++) all &= atomic_load(&os.ins.type[i]) == ty[i] && atomic_load(&os.ins.track[i]) == 1 + i / 4;
+            CHECK(all);
+            inserts_load_line(&os, line);
+        }
         tap(IN_B2);
         sample_free(tone);
     }
@@ -9430,7 +10276,7 @@ static void test_fx_modes(const char *shot_dir) {
         // B3 <MIXER>: the mixer, K1-K3 on the buses; KNOB FX there comes back.
         os.mixer_eq = 1;
         tap(IN_B3);
-        CHECK(os.screen == OS_MIXER && os.mixer_eq == 0);
+        CHECK(os.screen == OS_MIXER && os.mixer_padview && os.mixer_eq == 0);
         infx_open(&os);
         CHECK(os.screen == OS_INFX && os.fxe_view == EV_TRACK);
         tap(IN_KNOB_FX); // KNOB FX again: the next view
@@ -9549,6 +10395,7 @@ static void test_fx_modes(const char *shot_dir) {
         frame(&in);
         CHECK(atomic_load(&os.rack.on) == 0);
         engine_kill_all(&e);
+        render(128); // the kill taken before the free
         sample_free(tone);
         os.knob_mode = was_knob;
         os.screen = OS_MIXER;
@@ -11376,10 +12223,6 @@ static void test_prefs(const char *shot_dir) {
     prefs_apply(&os);
 }
 
-static int file_exists(const char *p) {
-    return access(p, F_OK) == 0;
-}
-
 static void test_disk(const char *shot_dir) {
     seq_fresh();
     char dir[] = "/tmp/claude-mpc-card-XXXXXX";
@@ -11422,6 +12265,15 @@ static void test_disk(const char *shot_dir) {
     CHECK(os.disk_ask == 'S');
     tap(IN_B1);
     CHECK(os.disk_ask == 0);
+    // An older interrupted save is independent of this overwrite.
+    snprintf(p, sizeof p, "%s/projects/MYSONG.old", dir);
+    CHECK(mkdir(p, 0755) == 0);
+    tap(IN_B3);
+    CHECK(os.disk_ask == 'S');
+    tap(IN_B3);
+    frame(&in);
+    CHECK(rmdir(p) == 0); // only the empty recovery fixture belongs to this test
+    CHECK(!strncmp(os.toast, "Saved", 5));
     // Change everything, then load it back.
     os_pad_clear(&os, 1);
     seq_erase_range(sq, 0, -1, 0, 100000, 0);
@@ -11468,7 +12320,19 @@ static void test_disk(const char *shot_dir) {
         CHECK(os.disk_file == 1);
     }
     if (shot_dir) write_shot(shot_dir, "disk_browse");
-    tap(IN_B2); // <Rename>
+    {
+        int was = os.preview_on;
+        tap(IN_B2); // <Prev On>: not a rename
+        CHECK(os.preview_on == !was && !os.disk_renaming && os.disk_page == 1);
+        tap(IN_B2);
+        CHECK(os.preview_on == was);
+        struct input w = blank();
+        w.shift = 1, w.held = 1u << IN_SHIFT;
+        frame(&w);
+        if (shot_dir) write_shot(shot_dir, "disk_browse_shift");
+        w.held |= 1u << IN_B1, w.down = 1u << IN_B1; // SHIFT + B1 <Rename>
+        frame(&w);
+    }
     CHECK(os.disk_renaming);
     snprintf(os.disk_name, sizeof os.disk_name, "TAKE2");
     tap(IN_B3); // <OK>
@@ -12641,6 +13505,7 @@ static void test_wheel_turn(void) {
     os.cursor_play = 0;
     struct input in = blank();
     in.encoder = 1, in.shift = 1, in.held = 1u << IN_SHIFT;
+    if (forced_layout == LAYOUT_2000XL) frame(&in); // Now lies between Seq and BPM
     frame(&in);
     CHECK(os.cursor_play == 1); // to BPM
     int bpm = os.seq.sequence[0].tempo10;
@@ -12648,10 +13513,12 @@ static void test_wheel_turn(void) {
     frame(&in);
     CHECK(os.cursor_play == 1 && os.seq.sequence[0].tempo10 == bpm + 20);
     in = blank(), in.encoder = -1, in.shift = 1, in.held = 1u << IN_SHIFT;
+    if (forced_layout == LAYOUT_2000XL) frame(&in); // Now lies between Seq and BPM
     frame(&in);
     CHECK(os.cursor_play == 0 && os.seq.sequence[0].tempo10 == bpm + 20);
     os.wheel_fields = 1; // FIELD: the turn moves, SHIFT + turn changes
     in = blank(), in.encoder = 1;
+    if (forced_layout == LAYOUT_2000XL) frame(&in); // Now lies between Seq and BPM
     frame(&in);
     CHECK(os.cursor_play == 1 && os.seq.sequence[0].tempo10 == bpm + 20);
     in = blank(), in.encoder = -2, in.shift = 1, in.held = 1u << IN_SHIFT;
@@ -13236,6 +14103,24 @@ static void test_reader(void) {
     }
 }
 
+static void capture_panel_pages(const char *dir) {
+    seq_fresh();
+    struct input in = blank();
+    os.screen = OS_PROJECT;
+    frame(&in);
+    write_shot(dir, "project_status");
+    rack_routing(&os, ROUTE_RACK);
+    rack_open(&os, 0);
+    frame(&in);
+    write_shot(dir, "rack");
+    os.screen = OS_SENDS;
+    frame(&in);
+    write_shot(dir, "rack_sends");
+    in.shift = 1;
+    frame(&in);
+    write_shot(dir, "rack_sends_shift");
+}
+
 int main(int argc, char **argv) {
 
 
@@ -13253,6 +14138,7 @@ int main(int argc, char **argv) {
     test_loop_toggle();
     test_reverse_loop_stays_in_bounds();
     test_gate();
+    test_mix_from_audio_thread();
     test_note_on_toggle();
     test_wheel_turn();
     test_one_shot_ignores_release();
@@ -13263,10 +14149,12 @@ int main(int argc, char **argv) {
     test_filter_removes_highs();
     test_retire_waits_for_audio();
     test_ring_full();
+    test_usb_pcm();
     test_wav();
     test_title(argc > 1 ? argv[1] : 0);
     test_screen(argc > 1 ? argv[1] : 0);
     test_browser(argc > 1 ? argv[1] : 0);
+    test_browser_any_file();
     test_usbmode(argc > 1 ? argv[1] : 0);
     test_arpedit_midi();
     test_no_pad_lights();
@@ -13328,6 +14216,9 @@ int main(int argc, char **argv) {
     test_main_slider();
     test_repeat_rate(argc > 1 ? argv[1] : 0);
     test_mixer(argc > 1 ? argv[1] : 0);
+    test_mixer_play_while_moving();
+    test_live_send_knobs();
+    test_play_during_adjust();
     test_mixer_pads(argc > 1 ? argv[1] : 0);
     test_track_eq(argc > 1 ? argv[1] : 0);
     test_recorder();
@@ -13382,7 +14273,7 @@ int main(int argc, char **argv) {
     test_knob_modes();
     test_tc_knobs();
     test_seq_files(argc > 1 ? argv[1] : 0);
-    test_xpm();
+    test_xpm(argc > 1 ? argv[1] : 0);
     test_shift_erase_copy(argc > 1 ? argv[1] : 0);
     test_arpeggiator(argc > 1 ? argv[1] : 0);
     test_s600_lpf();
@@ -13405,9 +14296,16 @@ int main(int argc, char **argv) {
     test_repeat_held_pad();
     test_pad_flash();
     test_fx_layout(argc > 1 ? argv[1] : 0);
+    test_load_long_names();
+    test_disk_feedback();
+    test_fx_chain_io();
+    test_stem_switches();
+    test_replace_export();
+    test_storage_recovery();
     test_save_progress(argc > 1 ? argv[1] : 0);
     test_shutdown(argc > 1 ? argv[1] : 0);
-    if (asr_missed) printf("(%d checks of the ASR-10 effects not counted: they are not in this build)\n", asr_missed);
+    if (argc > 1) capture_panel_pages(argv[1]);
+    if (asr_skipped) printf("%d checks skipped in optional ASR-10 sections\n", asr_skipped);
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

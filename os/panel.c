@@ -158,9 +158,11 @@ static void pad_message(struct input_dev *dev, struct input *in, int kind, int n
             dev->pad_bounces++;
             return;
         }
-        // Turning a knob, moving the slider, or pushing the wheel presses on the panel too: light pad
-        // hits meanwhile are that, not a press. (Turning the wheel is not: see above.)
-        if (dev && value < CTL_GUARD_VEL && ((dev->knob_ms && now - dev->knob_ms < CTL_GUARD_MS) || (dev->held >> IN_ENCODER & 1))) {
+        // Auditioning while mixing uses the normal pad threshold. Keep the extra
+        // vibration guard for shortcuts, wheel presses and other pages.
+        int playing = dev && dev->play_during_adjust && !in->shift && !(in->held & (1u << IN_ERASE)) && !in->mute_hold;
+        if (dev && value < CTL_GUARD_VEL &&
+            ((!playing && dev->knob_ms && now - dev->knob_ms < CTL_GUARD_MS) || (dev->held >> IN_ENCODER & 1))) {
             dev->rejected++;
             return;
         }
@@ -1001,6 +1003,7 @@ int panel_run(ui_frame frame, void *state) {
         struct ui u = {.px = px, .track_led = -1};
         note_lateness(&in);
         stop = frame(&u, &in, state) || u.quit;
+        dev.play_during_adjust = u.play_during_adjust;
         display_frame(px);
         lights(&u);
         wake = u.wake_ms, drawn = clock_ms();

@@ -4,7 +4,7 @@
 
 #define FILES_PATH 512 // a whole path
 #define FILES_NAME 128 // one name
-#define FILES_MAX 512  // entries in one folder (the rest are left out)
+#define FILES_MAX 2048 // entries in one folder (the rest are left out)
 #define FILES_PLACES 8
 
 struct file_entry {

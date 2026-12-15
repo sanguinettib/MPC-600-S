@@ -38,5 +38,4 @@ void seq_rename_sound(struct os *s); // ERASE on the Sample page's Sample: the s
 void seq_rename_word(char *buf, int *pos, const char *word); // renaming a track: a pad's word at the cursor
 void seq_rename_overlay(struct os *s, struct ui *u, const struct input *in); // the rename box, over the page
 void seq_transport(struct os *s, struct ui *u, const struct input *in);
-int seq_shift_pad(struct os *s, struct ui *u, int pad); // 1 when the pad is a sequencer shortcut
 void seq_lights(struct ui *u, struct os *s);

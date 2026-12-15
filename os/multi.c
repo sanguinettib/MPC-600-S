@@ -706,7 +706,7 @@ void multi_frame(struct os *s, struct ui *u, const struct input *in) {
         lcd_rule(u, BOTTOM_ROW, 0);
     } else {
         lcd_text(u, 0, 10, "Rebuilds the keygroups");
-        lcd_text(u, 0, 11, "from every pad with a sound");
+        lcd_text(u, 0, 11, "from each pad with a sound");
         lcd_rule(u, BOTTOM_ROW, 0);
     }
 }

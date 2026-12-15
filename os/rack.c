@@ -145,7 +145,7 @@ void rack_frame(struct os *s, struct ui *u, const struct input *in) {
     char line[LCD_COLS + 16], v[40];
     lcd_text(u, 0, KEY_ROW, "<Back>");
     if (pages > 1) lcd_text(u, 9, KEY_ROW, "<Next>");
-    lcd_text(u, 21, KEY_ROW, "<Send>");
+    lcd_text(u, 20, KEY_ROW, "<Send>");
     int asr, units = rack_units(s, &asr);
     snprintf(line, sizeof line, "Units %d/%d ASR-10 %d", units, RACK_MAX_UNITS, asr);
     lcd_text(u, 0, 1, line);
@@ -245,8 +245,8 @@ void rack_sends_frame(struct os *s, struct ui *u, const struct input *in) {
     lcd_text(u, in->shift ? 17 : 20, KEY_ROW, in->shift ? "<Inserts>" : "<Back>");
     int dy = XL_DROP, top = 48 + 4 * CELL_H + dy, span = 120 - 4 * CELL_H - dy;
     snprintf(line, sizeof line, "Trk:%c%02d %-.14s", 'A' + t / 16, t + 1, q->track[t].name);
-    lcd_text_y(u, 0, CELL_H + dy, line);
-    lcd_rule_y(u, TITLE_ROW * CELL_H + dy, "Sends A B C (K1 K2 K3)");
+    lcd_text(u, 0, 1, line);
+    lcd_rule(u, TITLE_ROW, "Sends A B C (K1 K2 K3)");
     for (int k = 0; k < RACK_BUSES; k++) { // each bus: this track's send, and its first effect
         int first = FX_OFF, n = 0;
         for (int i = 0; i < RACK_BUS_SLOTS; i++) {

@@ -1,4 +1,5 @@
 #include "os.h"
+#include "snd.h"
 #include "midi_out.h"
 #include "wav.h"
 #include "lcd.h"
@@ -75,9 +76,21 @@ static int64_t now_ms(const struct ui *u) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+static int current_question(const struct os *s) {
+    int ask = 0;
+    switch (s->screen) {
+    case OS_DISK: ask = s->disk_ask ? s->disk_ask : -s->disk_pending; break;
+    case OS_INFX: ask = s->fxe_ask; break;
+    case OS_MIXER: ask = s->mixer_ask; break;
+    case OS_MAIN: ask = s->seq_ask; break;
+    }
+    return ask ? (s->screen + 1) * 1024 + ask : 0;
+}
+
 static void toast(struct os *s, const struct ui *u, const char *text) {
     snprintf(s->toast, sizeof s->toast, "%s", text);
     s->toast_until = now_ms(u) + TOAST_MS;
+    s->toast_question = current_question(s);
 }
 
 void os_toast(struct os *s, const struct ui *u, const char *text) {
@@ -119,7 +132,7 @@ static void compute_peaks(struct os_pad *pad) {
     }
 }
 
-static void default_params(struct pad_params *p, int32_t frames) {
+void os_default_params(struct pad_params *p, int32_t frames) {
     memset(p, 0, sizeof *p);
     p->end = frames;
     p->loop_lock = 1;
@@ -136,27 +149,6 @@ int os_pad_slot(const struct os *s, int pad) {
 }
 
 // A pad lets go of its sample. The sample goes once no pad in any program uses it.
-// SHIFT + turn moves the cursor (Wheel Turn VALUE), or the turn alone does (FIELD).
-static int wheel_turn_moves(const struct os *s, const struct input *in) {
-    return in->encoder && (s->wheel_fields ? !in->shift : in->shift);
-}
-
-int os_wheel_moves(const struct os *s, const struct input *in) {
-    if (in->encoder_press) return in->shift ? -1 : 1;
-    // One field a frame: a fast turn's 2s and 3s (and turns piling up in a frame) speed values up
-    // but would skip fields.
-    return wheel_turn_moves(s, in) ? (in->encoder > 0) - (in->encoder < 0) : 0;
-}
-
-int os_wheel_value(const struct os *s, const struct input *in) {
-    return wheel_turn_moves(s, in) ? 0 : in->encoder;
-}
-
-int os_cursor_step(const struct os *s, const struct input *in, int cursor, int n) {
-    int d = os_wheel_moves(s, in);
-    return n > 0 ? ((cursor + d) % n + n) % n : cursor;
-}
-
 static void release_sample(struct os *s, struct sample *old) {
     if (old && --old->refs <= 0) engine_retire(s->engine, old);
 }
@@ -182,10 +174,54 @@ static int keymap_used(const struct os *s, int at) {
     return is_multi(s, (slot - ENGINE_S600) / OS_PADS, (slot - ENGINE_S600) % OS_PADS);
 }
 
+static void build_keymap(const struct os_pad *pads, int i, struct keymap *km) {
+    const struct os_pad *pad = &pads[i];
+    memset(km, 0, sizeof *km);
+    km->kt_pan = pad->sp.kt_pan, km->kt_filter = pad->sp.kt_filter, km->kt_level = pad->sp.kt_level, km->kt_env = pad->sp.kt_env;
+    for (int k = 0; k < pad->kgs.n && k < S600_KGS; k++) {
+        const struct s600_kg *g = &pad->kgs.kg[k];
+        int two = g->zone[1] > 0 && g->zone[1] <= OS_PADS && pads[g->zone[1] - 1].s;
+        for (int z = 0; z < 2 && km->n < ENGINE_KM_ZONES; z++) {
+            int src = g->zone[z] - 1;
+            if (src < 0 || src >= OS_PADS || !pads[src].s) continue;
+            const struct pad_params *sp = &pads[src].p;
+            int split = g->split < 1 ? 1 : g->split > 126 ? 126 : g->split;
+            km->z[km->n++] = (struct km_zone){pads[src].s, sp->start, sp->end, sp->loop, sp->loop_on,
+                                            (int16_t)g->lo, (int16_t)g->hi, (int16_t)g->root,
+                                            (int16_t)(z == 1 ? split + 1 : 1), (int16_t)(z == 0 && two ? split : 127),
+                                            (int16_t)g->semi, (int16_t)g->fine, (int16_t)g->level, (int16_t)g->pan};
+        }
+    }
+}
+
+// Export has its own engine. Read program settings, never the live voices or automation.
+void os_export_pads(const struct os *s, struct engine *e) {
+    int maps = 0;
+    for (int g = 0; g < OS_PROGRAMS; g++) {
+        const struct os_pad *pads = s->programs[g].pads;
+        for (int i = 0; i < OS_PADS; i++) {
+            if (!pads[i].s) continue;
+            int slot = g * OS_PADS + i;
+            e->pad[slot].s = pads[i].s;
+            e->pad[slot].p = pads[i].p;
+            slot += ENGINE_S600;
+            e->pad[slot].s = pads[i].s;
+            s600_effective(pads, i, &e->pad[slot].p, &e->pad[slot].s2);
+            if (is_multi(s, g, i) && maps < ENGINE_KEYMAPS) {
+                e->pad[slot].p.fine -= pads[i].sp.root_fine;
+                e->pad[slot].p.layers = 1;
+                e->pad[slot].s2 = NULL;
+                build_keymap(pads, i, &e->km[maps]);
+                e->km_of[slot] = (unsigned char)++maps;
+            }
+        }
+    }
+}
+
 // A MULTI instrument's key map to the engine (on its S600 slot), built from its keygroups and
 // the pads their zones name; or, no longer MULTI, taken off.
 static void keymap_push(struct os *s, int program, int i) {
-    const struct os_pad *pads = s->programs[program].pads, *pad = &pads[i];
+    const struct os_pad *pads = s->programs[program].pads;
     int slot = ENGINE_S600 + program * OS_PADS + i, at = -1;
     for (int k = 0; k < ENGINE_KEYMAPS && at < 0; k++)
         if (s->km_owner[k] == slot + 1) at = k;
@@ -198,22 +234,7 @@ static void keymap_push(struct os *s, int program, int i) {
         if (!s->km_owner[k] || !keymap_used(s, k)) at = k;
     if (at < 0) return; // all 64 in use: it plays its own sample
     static struct keymap km;
-    memset(&km, 0, sizeof km);
-    km.kt_pan = pad->sp.kt_pan, km.kt_filter = pad->sp.kt_filter, km.kt_level = pad->sp.kt_level, km.kt_env = pad->sp.kt_env;
-    for (int k = 0; k < pad->kgs.n && k < S600_KGS; k++) {
-        const struct s600_kg *g = &pad->kgs.kg[k];
-        int two = g->zone[1] > 0 && g->zone[1] <= OS_PADS && pads[g->zone[1] - 1].s;
-        for (int z = 0; z < 2 && km.n < ENGINE_KM_ZONES; z++) {
-            int src = g->zone[z] - 1;
-            if (src < 0 || src >= OS_PADS || !pads[src].s) continue;
-            const struct pad_params *sp = &pads[src].p;
-            int split = g->split < 1 ? 1 : g->split > 126 ? 126 : g->split;
-            km.z[km.n++] = (struct km_zone){pads[src].s, sp->start, sp->end, sp->loop, sp->loop_on,
-                                            (int16_t)g->lo, (int16_t)g->hi, (int16_t)g->root,
-                                            (int16_t)(z == 1 ? split + 1 : 1), (int16_t)(z == 0 && two ? split : 127),
-                                            (int16_t)g->semi, (int16_t)g->fine, (int16_t)g->level, (int16_t)g->pan};
-        }
-    }
+    build_keymap(pads, i, &km);
     if (engine_set_keymap(s->engine, slot, at, &km) == 0) s->km_owner[at] = slot + 1;
 }
 
@@ -397,7 +418,7 @@ void os_pad_load(struct os *s, int slot, struct sample *n, const char *name) {
     struct os_pad *pad = &s->pads[slot];
     if (pad->s != n) trim_remember(s, slot);
     replace_sample(s, pad, n);
-    default_params(&pad->p, n->frames);
+    os_default_params(&pad->p, n->frames);
     const char *was = trim_recall(s, slot); // this sound on this pad before: its chop back
     s600_defaults(&pad->sp);
     os_pad_push(s, slot);
@@ -411,6 +432,7 @@ void os_init(struct os *s, struct engine *e) {
     s->pads = s->programs[0].pads;
     s->screen = OS_TITLE;
     s->preview_on = 1;
+    for (int i = 0; i < 16; i++) s->lp_pad[i].pad = -1;
     atomic_init(&s->main_gain, 0.0f); // silent until the panel says where the knob is (MAIN_GUESS_MS)
     for (int i = 0; i < 3; i++) s->knob_last[i] = -1;
     for (int i = 0; i < 16; i++) s->sounding[i] = s->rec_note[i] = s->live_midi[i] = -1;
@@ -740,7 +762,7 @@ static void set_page(struct os *s, int page) {
 static void active_track(struct os *s, int *type, int *channel);
 
 // The Trim page, from anywhere (the S600's, on an S600 program).
-static void open_trim(struct os *s) {
+void os_open_trim(struct os *s) {
     if (os_plays_s600(s)) {
         os_open_s600_trim(s);
     } else {
@@ -950,42 +972,6 @@ static void toggle(struct os *s, const struct ui *u, size_t off, const char *on,
                 pad_changed(s, i);
             }
     toast(s, u, *v ? on : off_text);
-}
-
-static void shift_pad(struct os *s, struct ui *u, int pad) {
-    if (seq_shift_pad(s, u, pad)) return;
-    switch (pad) {
-    case 0:
-        s->full_level = !s->full_level;
-        toast(s, u, s->full_level ? "Full Level: Enabled" : "Full Level: Disabled");
-        break;
-    case 11: // Shift + Pad 12: Song
-        song_open(s);
-        break;
-    case 14: // Shift + Pad 15: Warp, again the S-Series Timestretch
-        warp_open(s);
-        break;
-    case 4: // Shift + Pad 5: Master Effects
-        master_open(s);
-        break;
-    case 12: // Shift + Pad 13: the Trim page (the S600's, on an S600 program)
-        open_trim(s);
-        break;
-    case 10: // Shift + Pad 11: Resample
-        record_open_resample(s);
-        break;
-    case 7: // Shift + Pad 8: MIDI Settings
-        if (s->screen == OS_MIDI) s->cursor_midi = 0; // pressed again: the first field
-        else midi_open(s);
-        break;
-    case 15: // Shift + Pad 16: Save/Load, on the mode and type last used (SAVE PROJECT the first time)
-        if (s->disk_used) disk_open(s, s->disk_mode, s->disk_type);
-        else disk_open(s, DISK_SAVE, DISK_PROJECT);
-        break;
-    default:
-        toast(s, u, "Not built yet");
-        break;
-    }
 }
 
 static void active_track(struct os *s, int *type, int *channel) {
@@ -1312,6 +1298,7 @@ static void midi_in(struct os *s, struct ui *u, const unsigned char *m, int from
 }
 
 static void pad_up(struct os *s, int i) {
+    if (s->lp_kit && s->lp_pad[i].pad >= 0) engine_note_off(s->engine, ENGINE_KIT_PAD - s->lp_pad[i].pad);
     if (s->sounding[i] >= 0 || s->rec_note[i] >= 0) { // the sustain pedal may hold them back
         release_note(s, s->sounding[i], s->sounding_key[i], s->rec_note[i], s->rec_tune[i]);
         s->sounding[i] = s->rec_note[i] = -1;
@@ -1337,9 +1324,19 @@ static void pad_up(struct os *s, int i) {
 // A pad plays its sample, or with a MIDI track active sends its note out (except on the
 // Sample screen, where it plays the sample so you can hear what you edit). On every screen
 // it records into the active track while the sequencer records.
+static void load_preview_pad(struct os *s, int i, int vel);
+static int pad_velocity(const struct os *s, int i, int velocity) {
+    if (s->levels_on && s->levels_type == LEVELS_VELOCITY) return (i + 1) * 8 - 1;
+    return s->full_level ? 127 : velocity;
+}
+
 static void pad_down(struct os *s, struct ui *u, const struct input *in, int i) {
     if (in->shift) {
-        shift_pad(s, u, i);
+        os_shift_pad(s, u, i);
+        return;
+    }
+    if (s->lp_kit) { // LOAD's list, on a kit: the pads play it, not yet loaded (nothing picked or recorded)
+        load_preview_pad(s, i, s->full_level ? 127 : in->pad_hit[i]);
         return;
     }
     if (s->screen == OS_MUTE) { // the Track Mute page: a pad mutes, solos or queues; it does not play
@@ -1379,23 +1376,27 @@ static void pad_down(struct os *s, struct ui *u, const struct input *in, int i) 
     int slot = s->bank * 16 + i, type, channel;
     active_track(s, &type, &channel);
     int note = type == TRACK_MIDI ? seq_pad_note(slot) : slot, tune = 0;
-    int vel = s->full_level ? 127 : in->pad_hit[i];
+    int vel = pad_velocity(s, i, in->pad_hit[i]);
     if (s->screen == OS_LEVELS) { // a hit sets the root (Tune) or the sound (Velocity)
         if (s->levels_type == LEVELS_TUNE) s->levels_root = slot;
         else s->levels_pad = slot, s->levels_pad_set = 1;
     }
-    if (s->levels_on && type != TRACK_MIDI) {
+    if (s->levels_on) {
         note = s->levels_pad;
         if (s->levels_type == LEVELS_TUNE) tune = slot - s->levels_root < -64 ? -64 : slot - s->levels_root > 63 ? 63 : slot - s->levels_root;
-        else vel = (i + 1) * 8 - 1; // pad 1 the softest, pad 16 the hardest
+        if (type == TRACK_MIDI) { // a MIDI track: the levels pad's note, Tune moving it a semitone a pad
+            note = seq_pad_note(note) + tune;
+            note = note < 0 ? 0 : note > 127 ? 127 : note;
+            tune = 0;
+        }
     }
     if (in->held & (1u << IN_ERASE)) { // erases this pad's notes as the sequence plays past them
         if (!s->erase_used) os_undo_save(s, "Erase"); // once for each hold of ERASE
         // Added to those already held: every pad held with ERASE erases. With 16 Levels the pads
         // share one note: each erases only its own level (its tune, or its velocity).
         int et = SEQ_ANY, ev = SEQ_ANY;
-        if (s->levels_on && type != TRACK_MIDI) {
-            if (s->levels_type == LEVELS_TUNE) et = tune;
+        if (s->levels_on) { // (a MIDI track's Tune levels are notes of their own)
+            if (s->levels_type == LEVELS_TUNE) et = type == TRACK_MIDI ? SEQ_ANY : tune;
             else ev = vel;
         }
         seq_set_erase_level(&s->seq, note, et, ev);
@@ -1403,9 +1404,9 @@ static void pad_down(struct os *s, struct ui *u, const struct input *in, int i) 
         s->erase_pad_note[i] = note, s->erase_pad_tune[i] = et, s->erase_pad_vel[i] = ev;
         return;
     }
-    if (s->screen == OS_MIXER && s->mixer_padview) { // the mixer's pads: a hit picks the pad and plays it, below
-        if (os_ctl_busy(s)) return; // a knob or the slider being worked: the panel shaking, not a press
-    } else if (s->screen == OS_MIXER || s->screen == OS_SENDS || s->screen == OS_INSERT) { // on the mixer's tracks a pad only picks its track's channel
+    // In the pad mixer a hit plays even while adjusting level or sends. Only channel
+    // selection on the track pages needs the extra guard against panel vibration.
+    if ((s->screen == OS_MIXER && !s->mixer_padview) || s->screen == OS_SENDS || s->screen == OS_INSERT) {
         // ...unless a knob or the slider is being worked: then it is the panel shaking, not a press
         if (!os_ctl_busy(s)) seq_mixer_pad(s, slot);
         return;
@@ -1434,7 +1435,7 @@ static void pad_down(struct os *s, struct ui *u, const struct input *in, int i) 
     int record = !stepped; // (SAMPLE + pad, which only selects, has returned above)
     seq_wait_start(&s->seq); // waiting for a key: this hit starts the recording
     if (!s->midi.local && type != TRACK_MIDI && !s->seq.repeat) { // Local Mode off: MIDI out, no sound here
-        int ch = channel > 0 ? channel : s->midi.base, out = s->levels_on || os_plays_s600(s) ? 60 + tune : seq_pad_note(note);
+        int ch = channel > 0 ? channel : s->midi.base, out = os_plays_s600(s) ? 60 + tune : seq_pad_note(note) + tune; // 16 Levels: Tune moves the pad's note
         out = out < 0 ? 0 : out > 127 ? 127 : out;
         select_pad(s, note);
         seq_live_midi(&s->seq, ch, out, vel);
@@ -1484,11 +1485,10 @@ static void repeat_held_pads(struct os *s, const struct input *in) {
         if (!in->pad_down[i] || in->pad_hit[i] >= 0 || s->repeat_pad[i]) continue; // (one pressed this frame: handle_pads)
         if (midi ? s->live_midi[i] < 0 : s->sounding[i] < 0) continue;
         int slot = s->bank * 16 + i, note = midi ? s->live_midi[i] & 0x7f : slot, tune = 0;
-        int vel = s->full_level ? 127 : s->pad_level[i] > 0 ? s->pad_level[i] : 100;
+        int vel = pad_velocity(s, i, s->pad_level[i] > 0 ? s->pad_level[i] : 100);
         if (s->levels_on && !midi) { // 16 Levels: as pad_down has it
             note = s->levels_pad;
             if (s->levels_type == LEVELS_TUNE) tune = s->sounding_key[i];
-            else vel = (i + 1) * 8 - 1;
         }
         pad_up(s, i); // the note it holds ends (and its recording): the repeats take over
         seq_repeat_press_tuned(&s->seq, i, note, tune, vel, midi ? channel : 0, 1);
@@ -1722,8 +1722,7 @@ static void set_home(struct os *s, const struct ui *u) {
 }
 
 static void open_browser(struct os *s, const struct ui *u) {
-    static const char *const wav[] = {".wav", 0}; // any case
-    files_init(&s->browser, s->browser_root, wav);
+    files_init(&s->browser, s->browser_root, NULL); // every file: WAV and .SND load, the rest are named
     // The last folder this session, else the home folder. A folder that has gone, such as a
     // removed card, leaves the storage list showing.
     if (s->browser_dir[0]) {
@@ -1940,6 +1939,9 @@ static void marker(struct ui *u, int x, int gap, uint32_t color) {
 }
 
 // The lowest and highest level in frames [a, b), scaled to the waveform's half height.
+static void column_peaks(const struct sample *sm, int64_t a, int64_t b, int *lo, int *hi);
+void os_column_peaks(const struct sample *sm, int64_t a, int64_t b, int *lo, int *hi) { column_peaks(sm, a, b, lo, hi); }
+
 static void column_peaks(const struct sample *sm, int64_t a, int64_t b, int *lo, int *hi) {
     float l = 0, h = 0;
     if (b <= a) b = a + 1;
@@ -1991,7 +1993,7 @@ static void draw_wave(struct ui *u, const struct os *s, const struct os_pad *pad
                       int64_t focus, int64_t dashed) {
     if (!pad->s) {
         lcd_center(u, 6, "Empty pad");
-        lcd_center(u, 8, "SAMPLE SELECT loads WAV");
+        lcd_center(u, 8, "SAMPLE SELECT: WAV, SND");
         return;
     }
     const struct sample *sm = pad->s;
@@ -2478,6 +2480,26 @@ static int bank_of_tracks(const struct os *s) {
            (s->screen == OS_MUTE && s->mute_type != MUTE_PAD && s->mute_type != MUTE_PAD_SOLO);
 }
 
+// Pages where pad hits are performances while the slider or K1-K3 are moving.
+// Keep the panel's extra vibration filter for assignments, editing and navigation.
+static int play_during_adjust(const struct os *s) {
+    if (s->rename_what != RENAME_NONE || s->mute_held || s->mute_peek) return 0;
+    switch (s->screen) {
+    case OS_MAIN: return !s->seq_ask;
+    case OS_MIXER: return s->mixer_padview && !s->mixer_ask;
+    case OS_SAMPLE: return !s->extract && !s->erase_ask;
+    case OS_RECORD: return !s->rec_result;
+    case OS_INFX:
+        return !s->fxe_ask && !(s->fx_routing == ROUTE_RACK && s->fxe_view == EV_INSERT && s->ins_by_pad &&
+                               s->fxe_field >= EF_TRK && s->fxe_field < EF_TRK + FX_INSERTS);
+    case OS_OUTS: return !s->outs_by_track;
+    case OS_LOOP: case OS_S600: case OS_REPEAT: case OS_PRINT:
+    case OS_EQ: case OS_MASTER: case OS_RACK: case OS_METRO:
+        return 1;
+    default: return 0;
+    }
+}
+
 // Lit Pads WITH SOUND: the pads of the bank shown that have a sound. Every pad counts where a
 // pad is not its own sound.
 // (Also says which of them is the selected pad: s->pads_sel.)
@@ -2654,11 +2676,24 @@ static void browser_back(struct os *s, const struct ui *u) {
     }
 }
 
+static int ends_in(const char *name, const char *ext) { // any case
+    size_t n = strlen(name), e = strlen(ext);
+    return n > e && strcasecmp(name + n - e, ext) == 0;
+}
+
 static void browser_load(struct os *s, const struct ui *u, const char *path, const char *file) {
-    struct sample *n = wav_load(path);
+    int snd = ends_in(file, ".snd");
+    if (!snd && !ends_in(file, ".wav")) { // any other file: loaded as LOAD loads it, on the LOAD page
+        if (disk_load_file(s, s->browser.cwd, file) != 0) {
+            s->screen = OS_BROWSER;
+            toast(s, u, s->data_dir ? "Could not open that file" : "No card folder");
+        }
+        return;
+    }
+    struct sample *n = snd ? snd_load(path, NULL) : wav_load(path);
     sound_screen(s);
     if (!n) {
-        toast(s, u, "Could not read that WAV");
+        toast(s, u, snd ? "Could not read that SND" : "Could not read that WAV");
         return;
     }
     char name[sizeof s->pads[0].name];
@@ -2754,10 +2789,12 @@ static void preview_start(struct os *s) {
     char path[FILES_PATH];
     int len = snprintf(path, sizeof path, "%s/%s", fb->cwd, fb->entries[fb->cursor].name);
     if (len < 0 || len >= (int)sizeof path) return;
-    struct sample *n = wav_load_start(path, PREVIEW_MAX_BYTES);
-    if (!n) return;
+    const char *name = fb->entries[fb->cursor].name;
+    struct sample *n = ends_in(name, ".snd") ? snd_load(path, NULL)
+                       : ends_in(name, ".wav") ? wav_load_start(path, PREVIEW_MAX_BYTES) : NULL;
+    if (!n) return; // not a sound: silent
     struct pad_params p;
-    default_params(&p, n->frames);
+    os_default_params(&p, n->frames);
     s->preview = n;
     engine_note_on(s->engine, PREVIEW_PAD, 127, n, &p);
 }
@@ -2798,9 +2835,96 @@ static void handle_browser(struct os *s, struct ui *u, const struct input *in) {
     browser_draw(u, s, in->shift);
 }
 
+// ---- LOAD's files, heard before they are loaded ----
+
+static void load_preview_stop(struct os *s) { // its sounds let go of; the pads the program's again
+    engine_retire(s->engine, s->lp_s);
+    s->lp_s = 0, s->lp_at = 0, s->lp_kit = 0;
+    for (int i = 0; i < 16; i++) {
+        engine_retire(s->engine, s->lp_pad[i].s);
+        s->lp_pad[i].s = 0, s->lp_pad[i].pad = -1;
+    }
+}
+
+void os_load_preview_done(struct os *s) {
+    load_preview_stop(s);
+    s->lp_loaded = 1;
+}
+
+static void load_preview_pad(struct os *s, int i, int vel) { // a pad hit, the kit highlighted
+    int pad = s->bank * 16 + i;
+    if (s->lp_pad[i].pad != pad) { // not read yet (or another bank's is here)
+        char key[sizeof s->lp_key], path[700];
+        engine_retire(s->engine, s->lp_pad[i].s);
+        s->lp_pad[i].s = 0, s->lp_pad[i].pad = pad;
+        if (disk_highlighted(s, key, sizeof key, path, sizeof path) == DISK_XPM)
+            disk_xpm_pad_load(path, pad, s->disk_xpm_layers, &s->lp_pad[i].s, &s->lp_pad[i].p);
+    }
+    if (!s->lp_pad[i].s) return;
+    engine_retire(s->engine, s->lp_s); // the first pad's, if it is still sounding
+    s->lp_s = 0;
+    engine_note_on(s->engine, ENGINE_KIT_PAD - pad, vel, s->lp_pad[i].s, &s->lp_pad[i].p);
+}
+
+static void load_preview_start(struct os *s, struct ui *u) {
+    char key[sizeof s->lp_key], path[700];
+    int t = disk_highlighted(s, key, sizeof key, path, sizeof path);
+    struct sample *n = 0;
+    struct pad_params p;
+    if (t == DISK_SAMPLE || t == DISK_WAVE) {
+        if ((n = wav_load_start(path, PREVIEW_MAX_BYTES))) os_default_params(&p, n->frames);
+    } else if (t == DISK_SND) {
+        struct snd_info in;
+        if ((n = snd_load(path, &in))) os_default_params(&p, n->frames), disk_snd_to_pad(&p, n, &in);
+    } else if (t == DISK_XPM) {
+        s->lp_kit = disk_xpm_pad_load(path, -1, s->disk_xpm_layers, &n, &p) >= 0;
+        ui_wake(u, 1); // the title says so
+    }
+    if (!n) return;
+    p.loop_on = p.gate = 0; // once through: nothing holds it or lets it go
+    s->lp_s = n;
+    engine_note_on(s->engine, PREVIEW_PAD, 127, n, &p);
+}
+
+// Every frame, after the page: the highlighted file plays once the bar has rested on it. A question
+// about it (into which program?) leaves the preview as it is; loading it, or leaving the list, ends it.
+static void load_preview(struct os *s, struct ui *u) {
+    char key[sizeof s->lp_key];
+    int t = disk_highlighted(s, key, sizeof key, 0, 0);
+    if (strcmp(key, s->lp_key) != 0) { // another file, or off the list
+        load_preview_stop(s);
+        snprintf(s->lp_key, sizeof s->lp_key, "%s", key);
+        s->lp_loaded = 0;
+        if (s->preview_on && t >= 0) s->lp_at = now_ms(u) + PREVIEW_DELAY_MS;
+    }
+    if (!key[0]) return;
+    if (!s->preview_on) {
+        if (s->lp_kit || s->lp_s || s->lp_at) ui_wake(u, 1); // the title again
+        load_preview_stop(s);
+        s->lp_off = 1;
+    } else if (s->lp_off) { // turned on again: what is highlighted plays
+        s->lp_off = 0;
+        if (t >= 0 && !s->lp_loaded) s->lp_at = now_ms(u) + PREVIEW_DELAY_MS;
+    }
+    if (!s->lp_at || s->disk_ask || s->disk_renaming || s->disk_pending) return;
+    int64_t wait = s->lp_at - now_ms(u);
+    if (wait > 0) {
+        ui_wake(u, (int)wait);
+        return;
+    }
+    s->lp_at = 0;
+    load_preview_start(s, u);
+}
+
 static void draw_toast(struct ui *u, struct os *s) {
     int64_t now = now_ms(u);
     if (now >= s->toast_until) return;
+    // Keep feedback raised by this question, discard messages from before it.
+    int question = current_question(s);
+    if (question && question != s->toast_question) {
+        s->toast_until = 0;
+        return;
+    }
     // One line; too long for one (the box leaves 24 columns), two, broken at a space.
     char line[2][LCD_COLS + 1];
     int n = (int)strlen(s->toast), rows = 1, w = LCD_COLS - 2;
@@ -2888,7 +3012,7 @@ void usbmode_frame(struct ui *u, struct os *s, const struct input *in) {
     case USBM_CONNECTED: {
         if (s->usbm_ask) { // the computer still has the drive
             lcd_text(u, 0, KEY_ROW, "<No>");
-            lcd_text(u, 20, KEY_ROW, "<Yes>");
+            lcd_text(u, 21, KEY_ROW, "<Yes>");
             static const char *const ASK[] = {
                 "The computer has not",
                 "ejected the drive.",
@@ -3043,6 +3167,11 @@ static int title_frame(struct ui *u, struct os *s, const struct input *in) {
         if (in->pad_hit[i] >= 0) touched = 1;
     if (touched || now >= s->title_until) {
         s->screen = OS_MAIN; // the MPC3000 starts on its main screen too
+        if (s->missing_sounds) {
+            char msg[48];
+            snprintf(msg, sizeof msg, "Autoload: %d WAV%s missing", s->missing_sounds, s->missing_sounds == 1 ? "" : "s");
+            toast(s, u, msg);
+        }
         s->cursor_play = 0;
         return 0;
     }
@@ -3151,6 +3280,7 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
     if (in->fader_moved) s->fader_at = in->fader + 1;
     if (s->eq_seq != s->seq.current) os_eq_push_all(s), os_sends_push(s); // another sequence: its tracks' EQs and sends
     if (s->screen != OS_SAMPLE) s->s600_trim = 0; // the S600's Trim lasts while it shows
+    if (s->screen != OS_MAIN) s->main_fader_caught = 0;
     if (s->screen != OS_MAIN) s->seq_ask = SEQ_ASK_NONE; // a question on the main page goes with it
     if (s->screen != OS_SAMPLE) s->erase_ask = 0;         // and the Sample page's, with it (left up, it took every later tap of ERASE)
     if (s->screen != OS_WARP && (s->warp_job || s->warp_result)) warp_close(s); // one warped sound, only while warping
@@ -3429,7 +3559,9 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
         s->screen != OS_HELP && s->screen != OS_SHUTDOWN && !(s->screen == OS_MIXER && s->mixer_padview))
         s->bank = s->pad_bank_back < OS_BANKS ? s->pad_bank_back : 0, s->pad_bank_back = -1;
     { // The effects pages write on every row: on the 2000XL layout their rows sit closer, under its tabs.
-        int full = lcd_layout == LAYOUT_2000XL && (s->screen == OS_INFX || s->screen == OS_PRINT);
+        int full = lcd_layout == LAYOUT_2000XL &&
+                   (s->screen == OS_INFX || s->screen == OS_PRINT || s->screen == OS_INSERT || s->screen == OS_RACK ||
+                    (s->screen == OS_SENDS && s->fx_routing == ROUTE_RACK));
         lcd_rows(full ? 8 : 0, full ? CELL_H - 1 : CELL_H);
     }
     ui_clear(u, LCD_BG);
@@ -3581,6 +3713,7 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
         draw_project(u, s, in);
         break;
     }
+    load_preview(s, u);
     // A tap of ERASE, stopped, opens the Erase screen (unless the Sample screen asked about
     // recorded changes instead). Held with pads while playing, it erases as it plays.
     int stopped = s->seq.mode == SEQ_STOPPED;
@@ -3597,7 +3730,7 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
     if (s->program != shown) ui_wake(u, 1);
     // While NOTE REPEAT is held, the keys show the rates B1-B3 switch to, the held one lit.
     if (s->seq.repeat && s->screen != OS_SHUTDOWN) {
-        lcd_fill(u, 0, KEY_ROW * CELL_H, UI_W, CELL_H, LCD_BG);
+        lcd_clear_keys(u);
         for (int b = 0; b < 3; b++) {
             int alt = seq_repeat_alt(s->seq.rep_rate, b);
             char key[12];
@@ -3606,6 +3739,7 @@ int os_frame(struct ui *u, const struct input *in, void *state) {
             else lcd_text(u, b * 9, KEY_ROW, key);
         }
     }
+    u->play_during_adjust = play_during_adjust(s);
     draw_toast(u, s);
     update_lights(u, s);
     return 0;

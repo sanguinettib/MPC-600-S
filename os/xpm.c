@@ -181,6 +181,9 @@ struct xpm_pad {
     int attack_ms, decay_ms, decay_end, gate, mono, mute_group;
     float *mix;                               // MIX: the layers summed, stereo at ENGINE_RATE
     int32_t mix_frames;
+    struct sample *sound; // one temporary reference until the kit is ready
+    struct pad_params params;
+    char name[40];
 };
 
 static void base_name(const char *in, char *out, size_t n) { // the file name, without folders or extension
@@ -293,67 +296,148 @@ static int mix_in(struct xpm_pad *x, const struct xpm_layer *l, const struct sam
     return 0;
 }
 
-int disk_xpm_program_load(struct os *s, int to, const char *path, int which, int *layers, int *mixed) {
-    *layers = *mixed = 0, s->mpc_missing = 0;
+// Reads a drum program: its pads that play something, *n of them, each with its layers chosen; the
+// caller frees them. NULL: *n is -1 not an XPM, -2 not a drum program. The WAVs are not looked for.
+static struct xpm_pad *read_kit(const char *path, int which, char *pname, size_t pn, int *n) {
+    *n = -1;
     FILE *f = fopen(path, "rb");
-    if (!f) return -1;
+    if (!f) return 0;
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
     char *xml = size > 0 && size < (64L << 20) ? malloc((size_t)size + 1) : 0;
-    if (!xml || fread(xml, 1, (size_t)size, f) != (size_t)size) return fclose(f), free(xml), -1;
+    if (!xml || fread(xml, 1, (size_t)size, f) != (size_t)size) return fclose(f), free(xml), NULL;
     fclose(f);
     xml[size] = 0;
     const char *end = xml + size;
     const char *prog = find_in(xml, end, "<Program type=\"");
-    if (!find_in(xml, end, "<MPCVObject>") || !prog) return free(xml), -1;
-    if (strncmp(prog + 15, "Drum\"", 5) != 0) return free(xml), -2; // a keygroup, plugin, MIDI or audio program
+    if (!find_in(xml, end, "<MPCVObject>") || !prog) return free(xml), NULL;
+    if (strncmp(prog + 15, "Drum\"", 5) != 0) return *n = -2, free(xml), NULL; // a keygroup, plugin, MIDI or audio program
     const char *ia = find_in(prog, end, "<Instruments>"), *ib = ia ? find_in(ia, end, "</Instruments>") : 0;
-    if (!ia || !ib) return free(xml), -1;
+    if (!ia || !ib) return free(xml), NULL;
 
-    char dir[700], pname[64];
-    snprintf(dir, sizeof dir, "%s", path);
-    char *slash = strrchr(dir, '/');
-    if (slash) *slash = 0;
-    else snprintf(dir, sizeof dir, ".");
-    if (!tag_text(prog, ia, "ProgramName", pname, sizeof pname) || !pname[0]) {
-        base_name(path, pname, sizeof pname);
+    if (!tag_text(prog, ia, "ProgramName", pname, pn) || !pname[0]) {
+        base_name(path, pname, pn);
         size_t l = strlen(pname); // "Program01.Drum": MPC Software's project files say what kind they are
         if (l > 5 && !strcasecmp(pname + l - 5, ".drum")) pname[l - 5] = 0;
     }
 
     // Pad numbers count from 1, but from 0 in MPC Software 1.x's files.
-    int base = find_in(ia, ib, "<Instrument number=\"0\">") ? 0 : 1, n = 0;
+    int base = find_in(ia, ib, "<Instrument number=\"0\">") ? 0 : 1, got = 0;
     struct xpm_pad *pads = calloc(OS_PADS, sizeof *pads);
-    if (!pads) return free(xml), -1;
-    for (const char *p = ia; n < OS_PADS && (p = find_in(p, ib, "<Instrument number=\"")); p++) {
+    if (!pads) return free(xml), NULL;
+    for (const char *p = ia; got < OS_PADS && (p = find_in(p, ib, "<Instrument number=\"")); p++) {
         const char *e = find_in(p, ib, "</Instrument>");
         if (!e) break;
         int pad = attr_num(p) - base;
-        struct xpm_pad *x = &pads[n];
+        struct xpm_pad *x = &pads[got];
         if (pad >= 0 && pad < OS_PADS && read_pad(p, e, x)) {
-            x->pad = pad, n++;
+            x->pad = pad, got++;
             choose(x, which);
-            if (x->use < 0) (*mixed)++;
-            else if (x->nl > 1) (*layers)++;
-            for (int k = 0; k < x->nl; k++)
-                if (!disk_find_sound(dir, x->l[k].sample, x->l[k].path, sizeof x->l[k].path)) x->l[k].path[0] = 0;
         }
         p = e;
     }
     free(xml);
+    *n = got;
+    return pads;
+}
 
-    os_undo_save(s, "Load Program");
-    int keep = s->program, loaded = 0;
-    os_program_clear(s, to);
-    os_set_program(s, to);
-    snprintf(s->programs[to].name, sizeof s->programs[to].name, "%.16s", pname);
+static void folder_of(const char *path, char *dir, size_t n) {
+    snprintf(dir, n, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash) *slash = 0;
+    else snprintf(dir, n, ".");
+}
+
+static int wanted(const struct xpm_pad *x, int k) { // the pad plays layer k: its one, or one of those it mixes
+    return x->use == k || (x->use < 0 && x->l[k].in_mix);
+}
+
+static struct sample *layer_wav(const char *path) {
+    size_t pl = strlen(path);
+    return pl > 4 && !strcasecmp(path + pl - 4, ".snd") ? snd_load(path, 0) : wav_load(path);
+}
+
+// The frames of w a layer plays, *a to *b. 1: a slice the WAV marks (sl, nsl of them).
+static int layer_range(const struct xpm_layer *l, const struct sample *w, const int32_t *sl, int nsl, int32_t *a, int32_t *b) {
+    *a = 0, *b = w->frames;
+    int marked = l->slice >= 0 && l->slice < 128 && l->slice < nsl;
+    if (marked) *a = sl[l->slice * 2], *b = sl[l->slice * 2 + 1];
+    else if (l->slice != 128 && l->to > l->from) *a = l->from, *b = l->to;
+    if (*a < 0 || *a >= w->frames) *a = 0;
+    if (*b <= *a || *b > w->frames) *b = w->frames;
+    return marked;
+}
+
+// The sound a pad keeps of w: one hit of a chain cut out, a sound of its own; else w. NULL: no memory.
+static struct sample *layer_sound(struct sample *w, int marked, int32_t a, int32_t b) {
+    if (!marked || (int64_t)(b - a) * 2 >= w->frames) return w;
+    struct sample *cut = sample_new(b - a, w->channels, w->rate);
+    if (cut) memcpy(cut->data, w->data + (size_t)a * (size_t)w->channels, (size_t)(b - a) * (size_t)w->channels * sizeof(float));
+    return cut;
+}
+
+static void pad_play(struct pad_params *p, const struct xpm_pad *x) { // the envelope and how the pad plays
+    p->attack_ms = x->attack_ms, p->decay_ms = x->decay_ms, p->decay_end = x->decay_end;
+    p->gate = x->gate, p->mono = x->mono, p->mute_group = x->mute_group;
+}
+
+// A one-layer pad's settings, over the defaults. whole: it plays frames a..b of the sample kept
+// whole, else a..b cut out.
+static void layer_params(struct pad_params *p, const struct xpm_pad *x, const struct xpm_layer *l, int whole, int32_t a, int32_t b) {
+    if (whole) p->start = a, p->end = b;
+    int32_t off = whole ? 0 : a;
+    if (l->loop_at >= a && l->loop_at < b) p->loop = l->loop_at - off, p->loop_on = 1;
+    // The level, pan and tuning: the pad's and the layer's together.
+    p->volume = clampi((int)lround(100.0 * x->vol / 0.707946 * l->vol), 0, 100);
+    p->pan = clampi((int)lround((x->pan - 0.5 + l->pan - 0.5) * 100.0), -50, 50);
+    long cents = lround(x->cents + l->cents);
+    p->semi = clampi((int)(cents / 100), -36, 36), p->fine = (int)(cents % 100);
+    p->reverse = l->reverse;
+    pad_play(p, x);
+}
+
+// A mixed pad's sum as a sound. Over full scale (layers that peak together): brought under it, by
+// *over, made up for on the pad's volume as far as it goes, so it is not clipped when played or saved.
+static struct sample *mix_sound(const struct xpm_pad *x, double *over) {
+    struct sample *m = sample_new(x->mix_frames, 2, ENGINE_RATE);
+    if (!m) return 0;
+    float peak = 0, *md = x->mix;
+    for (size_t k = 0; k < (size_t)x->mix_frames * 2; k++) peak = fabsf(md[k]) > peak ? fabsf(md[k]) : peak;
+    *over = peak > 0.999f ? peak / 0.999 : 1.0;
+    for (size_t k = 0; k < (size_t)x->mix_frames * 2; k++) m->data[k] = (float)(md[k] / *over);
+    return m;
+}
+
+static void mix_params(struct pad_params *p, const struct xpm_pad *x, double over) { // the layers' own are in the sum
+    p->volume = clampi((int)lround(100.0 * x->vol / 0.707946 * sqrt(over)), 0, 100); // (the level is volume squared)
+    p->pan = clampi((int)lround((x->pan - 0.5) * 100.0), -50, 50);
+    long cents = lround(x->cents);
+    p->semi = clampi((int)(cents / 100), -36, 36), p->fine = (int)(cents % 100);
+    pad_play(p, x);
+}
+
+int disk_xpm_program_load(struct os *s, int to, const char *path, int which, int *layers, int *mixed) {
+    *layers = *mixed = 0, s->mpc_missing = 0;
+    char dir[700], pname[64];
+    int n;
+    struct xpm_pad *pads = read_kit(path, which, pname, sizeof pname, &n);
+    if (!pads) return n;
+    folder_of(path, dir, sizeof dir);
+    for (int i = 0; i < n; i++) {
+        struct xpm_pad *x = &pads[i];
+        if (x->use < 0) (*mixed)++;
+        else if (x->nl > 1) (*layers)++;
+        for (int k = 0; k < x->nl; k++)
+            if (!disk_find_sound(dir, x->l[k].sample, x->l[k].path, sizeof x->l[k].path)) x->l[k].path[0] = 0;
+    }
+
+    int loaded = 0;
     // The layers wanted: each pad's one, or those it mixes. Each WAV read once, for every layer that
     // plays it, then let go of if no pad kept it whole.
     char(*done)[XPM_LAYERS] = calloc((size_t)n + 1, sizeof *done);
     for (int i = 0; i < n && done; i++)
-        for (int k = 0; k < pads[i].nl; k++)
-            done[i][k] = !(pads[i].use == k || (pads[i].use < 0 && pads[i].l[k].in_mix));
+        for (int k = 0; k < pads[i].nl; k++) done[i][k] = !wanted(&pads[i], k);
     for (int i = 0; i < n && done; i++)
         for (int k = 0; k < pads[i].nl; k++) {
             if (done[i][k]) continue;
@@ -362,8 +446,7 @@ int disk_xpm_program_load(struct os *s, int to, const char *path, int which, int
                 done[i][k] = 1, s->mpc_missing++;
                 continue;
             }
-            size_t pl = strlen(wp);
-            struct sample *w = pl > 4 && !strcasecmp(wp + pl - 4, ".snd") ? snd_load(wp, 0) : wav_load(wp);
+            struct sample *w = layer_wav(wp);
             int32_t *sl = 0;
             int nsl = w ? wav_slices(wp, &sl) : 0;
             for (int j = i; j < n; j++)
@@ -376,41 +459,22 @@ int disk_xpm_program_load(struct os *s, int to, const char *path, int which, int
                         s->mpc_missing++;
                         continue;
                     }
-                    int32_t a = 0, b = w->frames;
-                    int marked = l->slice >= 0 && l->slice < 128 && l->slice < nsl; // a slice the WAV marks
-                    if (marked) a = sl[l->slice * 2], b = sl[l->slice * 2 + 1];
-                    else if (l->slice != 128 && l->to > l->from) a = l->from, b = l->to;
-                    if (a < 0 || a >= w->frames) a = 0;
-                    if (b <= a || b > w->frames) b = w->frames;
+                    int32_t a, b;
+                    int marked = layer_range(l, w, sl, nsl, &a, &b);
                     if (x->use < 0) { // into the pad's sum, made a sound when every layer is in
                         if (mix_in(x, l, w, a, b) != 0) s->mpc_missing++;
                         continue;
                     }
-                    char name[40];
-                    pad_name(l, name, sizeof name);
-                    struct sample *use = w;
-                    if (marked && (int64_t)(b - a) * 2 < w->frames) { // one hit of a chain: cut out, a sound of its own
-                        use = sample_new(b - a, w->channels, w->rate);
-                        if (!use) {
-                            s->mpc_missing++;
-                            continue;
-                        }
-                        memcpy(use->data, w->data + (size_t)a * (size_t)w->channels, (size_t)(b - a) * (size_t)w->channels * sizeof(float));
+                    pad_name(l, x->name, sizeof x->name);
+                    struct sample *use = layer_sound(w, marked, a, b);
+                    if (!use) {
+                        s->mpc_missing++;
+                        continue;
                     }
-                    os_pad_load(s, x->pad, use, name);
-                    struct pad_params *p = &s->pads[x->pad].p;
-                    if (use == w) p->start = a, p->end = b;
-                    int32_t off = use == w ? 0 : a;
-                    if (l->loop_at >= a && l->loop_at < b) p->loop = l->loop_at - off, p->loop_on = 1;
-                    // The level, pan and tuning: the pad's and the layer's together.
-                    p->volume = clampi((int)lround(100.0 * x->vol / 0.707946 * l->vol), 0, 100);
-                    p->pan = clampi((int)lround((x->pan - 0.5 + l->pan - 0.5) * 100.0), -50, 50);
-                    long cents = lround(x->cents + l->cents);
-                    p->semi = clampi((int)(cents / 100), -36, 36), p->fine = (int)(cents % 100);
-                    p->reverse = l->reverse;
-                    p->attack_ms = x->attack_ms, p->decay_ms = x->decay_ms, p->decay_end = x->decay_end;
-                    p->gate = x->gate, p->mono = x->mono, p->mute_group = x->mute_group;
-                    os_pad_push(s, x->pad);
+                    x->sound = use;
+                    use->refs++;
+                    os_default_params(&x->params, use->frames);
+                    layer_params(&x->params, x, l, use == w, a, b);
                     loaded++;
                 }
             free(sl);
@@ -420,36 +484,83 @@ int disk_xpm_program_load(struct os *s, int to, const char *path, int which, int
     for (int i = 0; i < n; i++) {
         struct xpm_pad *x = &pads[i];
         if (x->use >= 0 || !x->mix) continue;
-        struct sample *m = sample_new(x->mix_frames, 2, ENGINE_RATE);
+        double over;
+        struct sample *m = mix_sound(x, &over);
         if (m) {
-            // Over full scale (layers that peak together): brought under it, the pad's volume made up
-            // for it as far as it goes, so it is not clipped when played or saved.
-            float peak = 0, *md = x->mix;
-            for (size_t k = 0; k < (size_t)x->mix_frames * 2; k++) peak = fabsf(md[k]) > peak ? fabsf(md[k]) : peak;
-            double over = peak > 0.999f ? peak / 0.999 : 1.0;
-            for (size_t k = 0; k < (size_t)x->mix_frames * 2; k++) m->data[k] = (float)(md[k] / over);
             const struct xpm_layer *first = 0;
             for (int k = 0; k < x->nl && !first; k++)
                 if (x->l[k].in_mix) first = &x->l[k];
-            char name[40];
-            pad_name(first, name, sizeof name);
-            os_pad_load(s, x->pad, m, name);
-            struct pad_params *p = &s->pads[x->pad].p;
-            p->volume = clampi((int)lround(100.0 * x->vol / 0.707946 * sqrt(over)), 0, 100); // (the level is volume squared)
-            p->pan = clampi((int)lround((x->pan - 0.5) * 100.0), -50, 50);
-            long cents = lround(x->cents);
-            p->semi = clampi((int)(cents / 100), -36, 36), p->fine = (int)(cents % 100);
-            p->attack_ms = x->attack_ms, p->decay_ms = x->decay_ms, p->decay_end = x->decay_end;
-            p->gate = x->gate, p->mono = x->mono, p->mute_group = x->mute_group;
-            os_pad_push(s, x->pad);
+            pad_name(first, x->name, sizeof x->name);
+            x->sound = m;
+            m->refs++;
+            os_default_params(&x->params, m->frames);
+            mix_params(&x->params, x, over);
             loaded++;
         }
         free(x->mix);
     }
     free(done);
+    if (loaded) {
+        int keep = s->program;
+        os_undo_save(s, "Load Program");
+        os_program_clear(s, to);
+        os_set_program(s, to);
+        snprintf(s->programs[to].name, sizeof s->programs[to].name, "%.16s", pname);
+        for (int i = 0; i < n; i++) {
+            struct xpm_pad *x = &pads[i];
+            if (!x->sound) continue;
+            os_pad_load(s, x->pad, x->sound, x->name);
+            x->sound->refs--; // os_pad_load now owns the reference
+            s->pads[x->pad].p = x->params;
+            os_pad_push(s, x->pad);
+        }
+        os_set_program(s, keep);
+    }
     free(pads);
-    os_set_program(s, keep);
     return loaded;
+}
+
+// One pad's sound, as loading the program would make it; NULL: none (or its WAV is not there).
+static struct sample *one_pad(struct xpm_pad *x, const char *dir, struct pad_params *p) {
+    struct sample *out = 0;
+    for (int k = 0; k < x->nl; k++) {
+        struct xpm_layer *l = &x->l[k];
+        if (!wanted(x, k) || !disk_find_sound(dir, l->sample, l->path, sizeof l->path)) continue;
+        struct sample *w = layer_wav(l->path);
+        if (!w) continue;
+        int32_t *sl = 0, a, b;
+        int nsl = wav_slices(l->path, &sl), marked = layer_range(l, w, sl, nsl, &a, &b);
+        free(sl);
+        if (x->use < 0) {
+            mix_in(x, l, w, a, b);
+        } else if ((out = layer_sound(w, marked, a, b))) {
+            os_default_params(p, out->frames);
+            layer_params(p, x, l, out == w, a, b);
+        }
+        if (out != w) sample_free(w);
+    }
+    double over;
+    if (x->mix && (out = mix_sound(x, &over))) {
+        os_default_params(p, out->frames);
+        mix_params(p, x, over);
+    }
+    free(x->mix), x->mix = 0;
+    return out;
+}
+
+int disk_xpm_pad_load(const char *path, int pad, int which, struct sample **out, struct pad_params *p) {
+    *out = 0;
+    char dir[700], pname[64];
+    int n, got = -3;
+    struct xpm_pad *pads = read_kit(path, which, pname, sizeof pname, &n);
+    if (!pads) return n;
+    folder_of(path, dir, sizeof dir);
+    int tries = 0; // the first with a sound: not every pad's WAV looked for, in a kit without them
+    for (int at = pad < 0 ? 0 : pad; at < OS_PADS && !*out && (pad < 0 || at == pad) && tries < 8; at++)
+        for (int i = 0; i < n && !*out; i++)
+            if (pads[i].pad == at && (tries++, *out = one_pad(&pads[i], dir, p))) got = at;
+    free(pads);
+    return got;
 }
 
 // ---- Saving one: a folder NAME holding NAME.xpm and a WAV for each sound ----

@@ -81,6 +81,7 @@ static const struct {
      "One sound across the 16 pads: by Velocity (soft to hard) or Tune (a scale of pitches).\n"
      "Press a pad to pick the sound (Velocity) or the root (Tune).\f"
      "LEVELS cycles Velocity, Tune, then off.\n"
+     "On a MIDI track the levels go out over MIDI too.\n"
      "Tip: in Tune, PAD BANK reaches further up and down the scale."},
     {OS_MIXER, 1, "Pad Mixer",
      "The sixteen pads of the bank, in the active track's program. Hit a pad to pick it: it "
@@ -88,7 +89,7 @@ static const struct {
      "Slider: the pad's Volume (it takes over once it reaches the value). Wheel: its pan. "
      "The same Volume and pan as on its sound's pages.\n"
      "B1 Mute, B2 Solo: the pad's, as on Track Mute.\n"
-     "FX Routing SIMPLE: K1-K3 send the pad to sends A, B and C (set on the Effects page, "
+     "FX Routing V2.2: K1-K3 send the pad to sends A, B and C (set on the Effects page, "
      "KNOB FX), on top of what its track sends. Shift+B1: every pad's sends to 0.\f"
      "Shift+Pad 9 again: the Track Mixer (each track's level, pan, EQ and sends); again: USB "
      "Indiv Out; again: back here.\n"
@@ -100,7 +101,7 @@ static const struct {
      "track before or after, on into the next bank). PAD BANK: the next sixteen.\n"
      "Slider: level (it takes over once it reaches the value). Wheel: pan.\n"
      "B1 Mute.\nB2 Solo.\n"
-     "FX Routing SIMPLE (the default): K1-K3 send the track to sends A, B and C (set "
+     "FX Routing V2.2 (the default): K1-K3 send the track to sends A, B and C (set "
      "on the Effects page, KNOB FX). B3 <EQ>: K1-K3 are the EQ instead; again: the sends.\n"
      "Shift+B1: on the sends, Reset Send (every track's sends to 0); on the EQ, Reset EQ.\n"
      "CLASSIC: K1-K3 the EQ; B3 FX Sends, and there Shift+B3 the Insert Effects.\f"
@@ -237,7 +238,13 @@ static const struct {
      "B2 <Delete>: take a false zone out; the one before reaches over its part.\f"
      "Snap moves each mark to the nearest hit.\n"
      "Then assign them to a new program or to empty banks; the zones play to their ends "
-     "(Note Off)."},
+     "(Note Off).\f"
+     "Before <Do It>, the pads play the zones: pad 1 the first, on through the banks.\n"
+     "B2 <Edit> opens Edit Zones: Zone picks a zone (or press its pad); K1 its Start, K2 its "
+     "End (the next zone's start). The wheel moves them a millisecond a click, SHIFT+wheel 10. "
+     "SHIFT+B1 zooms in on the point, SHIFT+B2 out; zoomed, K1 and K2 turn finer. "
+     "B2 <Insert> splits the zone in two, B1 <Delete> "
+     "takes its start out, B3 <Done> goes back to assign."},
     {OS_MULTI, 0, "MULTI: Keygroup",
      "An S600 MULTI program is a multisample instrument: one pad, the Instrument, plays samples "
      "from the program's pads across the keyboard. (An S600 program is a two-oscillator synth: "
@@ -418,13 +425,13 @@ static const struct {
      "Octave), or SCALE (a scale from its Root and Octave; 35 scales). <Apply> sets them."},
     {OS_PRINT, -1, "Print Effects",
      "One effect printed onto a pad's sound: reverb on a snare, delay on a hat.\n"
-     "CATEGORY (ASR-10 first), then EFFECT. K1-K3 the controls shown, the slider the one under "
+     "CATEGORY, then EFFECT. K1-K3 the controls shown, the slider the one under "
      "the cursor. SHIFT + B2 / B3: the controls' pages. TAIL: AUTO or a time.\f"
      "<PLAY> hears it first. <PRINT> replaces the pad's sound; the original stays in memory "
      "and Shift + - undoes it.\n"
      "Tip: the EQ category has curves for kick, snare, hats, claps, toms and 808s."},
     {OS_INFX, 1, "Effects",
-     "FX Routing SIMPLE. KNOB FX again: TRACK/SEND, INSERT, INPUT in turn.\n"
+     "FX Routing V2.2. KNOB FX again: TRACK/SEND, INSERT, INPUT in turn.\n"
      "TRACK/SEND: the effect on each of sends A, B and C. Send tracks to them on the mixer: "
      "K1, K2, K3. B3 <MIXER> goes there.\n"
      "INSERT: eight rows, per track or per pad (turn the TRACK / PAD head). A track or pad on "
@@ -432,13 +439,16 @@ static const struct {
      "Per pad: hit a pad with the cursor on a row to give it that pad.\f"
      "INPUT: up to three effects on the input, heard and recorded. FX turns them on; IN "
      "picks the input.\n"
-     "On a row: CATEGORY picks the kind (ASR-10 first), the wheel on the row the effect, "
+     "On a row: CATEGORY picks the kind, the wheel on the row the effect, "
      "K1-K3 its controls, the slider the one under the cursor.\n"
-     "<PAGE>, or SHIFT + B2 / B3: the next three controls.\n"
+     "B2: Params or Effect. Shift + B2 / B3: previous or next controls.\n"
      "B1 <CLEAR>: the row, once you say yes.\n"
      "More than one reverb on the inserts asks first: it is allowed, but costs CPU.\n"
      "The nine-effect pages with presets: FX Routing CLASSIC, Additional Settings.\n"
-     "ASR-10 Look OFF (Additional Settings): these pages in the MPC's colours, not purple."},
+#ifdef HAVE_ASR
+     "ASR-10 Look OFF (Additional Settings): these pages in the MPC's colours, not purple."
+#endif
+    },
     {OS_INFX, -1, "Input Effects",
      "Nine effects, used three ways (Type). They start off and empty at power-on.\n"
      "INPUT: a chain on the input, heard and recorded.\n"
@@ -450,9 +460,13 @@ static const struct {
      "TRACK/MIXER starts on USER TEMPLATE: nine blank sends to make your own. Save it as "
      "TRACK FX on Save/Load.\f"
      "<Select> moves through the effects; Effect # sets one; K1-K3 its controls.\n"
+#ifndef HAVE_ASR
+     "INPUT and PAD: one reverb and one delay at most.\f"
+#else
      "INPUT and PAD: one reverb and one delay at most (the ASR-10 effects: no limit).\n"
      "Effect #: ours, then the 50 ASR-10 effects. Those have more controls: 3 a page, Shift + "
      "B2/B3 turn it (or the wheel walks on).\f"
+#endif
      "Wah Pedal: the mod wheel, or the slider with the cursor on Pedal.\n"
      "Input: INST L for a guitar or bass straight into the left input: mono, with Gain "
      "(0-30 dB) and Brt (Bright: puts back the treble a passive pickup loses). A buffer pedal "
@@ -470,11 +484,13 @@ static const struct {
      "Nothing of the dry sound is added back: each effect's own Mix decides that.\n"
      "Order: the inserts, then the fader and pan, then the sends (they get the sound after "
      "the inserts), then the EQ.\f"
-     "Getting here: SHIFT + Pad 9 (the mixer), a pad to pick the track, B3 (FX Sends), "
+     "Shift+Pad 9 to the Track Mixer. Pick a track, B3 (FX Sends), "
      "then SHIFT + B3. B1 <Back>: FX Sends.\n"
      "B3 <Add>: an insert at the end of this track's chain (an EQ to start). B2 <Remove>: the "
      "one shown.\n"
+#ifdef HAVE_ASR
      "Category ASR-10 (after AMP): the ASR-10 effects, 4 slots each; Shift + B2/B3 page their controls.\f"
+#endif
      "Insert slots: there are 8, shared by every track. Each effect uses as many as it costs "
      "to run, shown after its name, e.g. MPC HALL (4):\n"
      "1 slot: EQs, compressors, the gate, most drives, the Juno chorus, flanger, wahs, the "
@@ -641,8 +657,11 @@ static const struct {
      "Page 6, Effects. FX Routing: V2.2 (to start): KNOB FX opens the Effects page, the mixer's "
      "K1-K3 set sends A-C. CLASSIC: the nine Track FX sends, FX Sends and Insert Effects as "
      "before 2.2.\n"
+#ifdef HAVE_ASR
      "ASR-10 Look (with the ASR-10 effects): ON (to start): the Effects pages in the ASR-10's "
-     "purple. OFF: in the screen colours chosen."},
+     "purple. OFF: in the screen colours chosen."
+#endif
+    },
     {OS_DISK, -1, "Save/Load",
      "SAVE, LOAD or EXPORT. Types: project (everything), program, sample, settings, autoload "
      "(loaded at power-on), FX chain (the input chain), arp pattern (a USER step pattern), "
@@ -667,14 +686,20 @@ static const struct {
      "program (its folder), WAV, .SND, .xpm, sequence (.sq6), .mid, MPC 2500 or 2000XL .ALL/.SEQ/"
      ".PGM/.APS/.PRJ, settings (.txt), FX chain, track FX, arp pattern. The title says what the "
      "highlighted file loads as. A file the MPC does not read says so.\n"
-     "B1 <Back> goes up a folder. B2 renames (SHIFT+B2 deletes, asked first; on a 2000XL "
-     "project's folder, <Load Prj> loads it whole). B3 or push loads, or opens a folder.\f"
+     "B1 <Back> goes up a folder. B2 preview on or off (on a 2000XL "
+     "project's folder, <Load Prj> loads it whole). SHIFT+B1 renames, SHIFT+B2 deletes (asked first). B3 or push loads, or opens a folder.\f"
+     "LOAD, hearing a file first: rest on a WAV or .SND and it plays. Rest on an .xpm drum kit and "
+     "its first pad plays; then the pads play the kit, before it is loaded (PAD BANK for its other "
+     "banks). Nothing is recorded or changed until <Load>.\n"
+     "B2 <Prev On> turns it on or off (the same setting as Sample Select's).\f"
      "EXPORT: a sequence or song as a folder of WAVs: each track with notes (mono or stereo), "
      "and the stereo mix with Master FX.\n"
      "MIXDOWN SEQ, MIXDOWN SONG: the stereo mix alone, one WAV.\f"
      "Shift+SAMPLE SELECT opens this on SAVE SAMPLE."},
     {OS_BROWSER, -1, "Sample Select",
-     "Load WAV files. Wheel moves, ENTER or B3 loads onto the selected pad, B1 goes up a "
+     "Every file is listed. WAV and Akai SND files load onto the selected pad; any other file "
+     "(XPM, PGM, project, sequence, MIDI...) opens LOAD and loads as there. Wheel moves, "
+     "ENTER or B3 loads, B1 goes up a "
      "folder, B2 preview on or off.\n"
      "Shift+B1 makes this folder the one it opens in."},
 };
